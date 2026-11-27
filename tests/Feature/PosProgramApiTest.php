@@ -237,10 +237,10 @@ class PosProgramApiTest extends TestCase
         $this->travelTo('2024-11-25 10:00:00');
         $this->getJson('/api/pos/members')->assertUnauthorized();
 
-        // 12 stamps: a full first card (Roti Kukus handed over, the drink still
-        // to take) and 2 on the second. And a member with 3.
-        $this->stampOrders('080000000331', 12);
+        $this->stampOrders('080000000331', 10);
         $this->api('post', '/api/pos/redemptions', ['phone' => '080000000331', 'reward_stamps' => 5])->assertCreated();
+        $this->api('post', '/api/pos/redemptions', ['phone' => '080000000331', 'reward_stamps' => 10])->assertCreated();
+        $this->stampOrders('080000000331', 2, startDay: 10);
         $this->stampOrders('080000000332', 3);
 
         // Typed as the cashier types it; stored as 628...; most stamps first.
@@ -252,8 +252,8 @@ class PosProgramApiTest extends TestCase
             ->assertJsonPath('data.0.cards', 2)
             ->assertJsonPath('data.0.card.stamps', 2)
             ->assertJsonPath('data.0.card.status', 'active')
-            ->assertJsonPath('data.0.rewards_redeemed', 1)
-            ->assertJsonPath('data.0.rewards_ready', 1)
+            ->assertJsonPath('data.0.rewards_redeemed', 2)
+            ->assertJsonPath('data.0.rewards_ready', 0)
             ->assertJsonPath('data.1.customer.phone', '6280000000332')
             ->assertJsonPath('data.1.total_stamps', 3)
             // Issued after the first member's two cards: the third of the month.
@@ -288,14 +288,14 @@ class PosProgramApiTest extends TestCase
     /**
      * Stamps $count orders of $phone, each on a day of its own; returns the last response.
      */
-    private function stampOrders(string $phone, int $count): TestResponse
+    private function stampOrders(string $phone, int $count, int $startDay = 0): TestResponse
     {
         $response = null;
         for ($i = 0; $i < $count; $i++) {
             $response = $this->api('post', '/api/pos/stamps', [
                 'order_id' => $this->posOrder([
                     'customer_phone' => $phone,
-                    'order_date' => now()->subDays(100)->addDays($i),
+                    'order_date' => now()->subDays(100)->addDays($startDay + $i),
                 ]),
             ])->assertCreated();
         }

@@ -195,8 +195,9 @@ class PosLoyaltyApiTest extends TestCase
         ])->assertCreated()->assertJson(['stamp_number' => 3, 'daily_limit_reached' => false]);
     }
 
-    public function test_a_full_card_is_completed_and_the_next_stamp_starts_a_new_card(): void
+    public function test_full_card_forfeits_purchases_until_all_rewards_are_redeemed(): void
     {
+        config(['loyalty.stamp_min_order_total' => 25000]);
         $this->travelTo('2024-11-25 10:00:00');
         $phone = '080000000206';
         $this->stampOrders($phone, 10);
@@ -215,18 +216,49 @@ class PosLoyaltyApiTest extends TestCase
                 'next_reward' => null,
             ]);
 
-        $response = $this->stampOrders($phone, 1);
-        // The next number of the month (year-month-sequence).
-        $next = LoyaltyCard::query()->where('loyalty_customer_id', $first->loyalty_customer_id)->whereKeyNot($first->id)->sole()->card_number;
-        $this->assertSame(now()->format('ym').'0002', $next);
-        $response
-            ->assertJson([
-                'stamp_number' => 1,
-                'card_number' => $next,
-                'card' => ['stamps' => 1, 'status' => 'active'],
-                // The full card's rewards are still there to claim.
-                'ready_rewards' => [['stamps' => 5, 'count' => 1], ['stamps' => 10, 'count' => 1]],
-            ]);
+        $purchase = fn () => $this->posOrder(['customer_phone' => $phone, 'total' => 25000, 'total_with_tax' => 25000]);
+        $stamp = fn (int $id) => $this->api('post', '/api/pos/stamps', ['order_id' => $id]);
+        $blocked = $purchase();
+        $stamp($blocked)->assertUnprocessable()->assertJsonPath('reason', 'card_full');
+        $this->api('get', "/api/pos/customers/{$phone}")
+            ->assertJsonPath('card.number', $first->card_number)->assertJsonPath('card.stamps', 10)
+            ->assertJsonCount(2, 'ready_rewards');
+        $this->api('post', '/api/pos/redemptions', ['phone' => $phone, 'reward_stamps' => 5])->assertCreated();
+        $stamp($purchase())->assertUnprocessable()->assertJsonPath('reason', 'card_full');
+        $delayed = $purchase();
+        $this->api('post', '/api/pos/redemptions', ['phone' => $phone, 'reward_stamps' => 10])->assertCreated();
+        foreach ([$blocked, $delayed] as $id) {
+            $stamp($id)->assertUnprocessable()->assertJsonPath('reason', 'card_full');
+            $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $id]);
+        }
+        $this->assertSame(1, $first->customer->cards()->count());
+        $stamp($purchase())->assertCreated()->assertJsonPath('stamp_number', 1);
+    }
+
+    public function test_only_the_checkout_that_redeems_the_last_reward_can_earn_a_stamp(): void
+    {
+        $phone = '080000000206';
+        $this->stampOrders($phone, 10);
+        $orders = [];
+        foreach ([5, 10] as $reward) {
+            $id = $this->posOrder(['customer_phone' => $phone]);
+            $this->api('post', '/api/pos/redemptions', ['phone' => $phone, 'reward_stamps' => $reward, 'order_id' => $id])->assertCreated();
+            $orders[] = $id;
+        }
+        $this->api('post', '/api/pos/stamps', ['order_id' => $orders[0]])->assertUnprocessable()->assertJsonPath('reason', 'card_full');
+        $this->api('post', '/api/pos/stamps', ['order_id' => $orders[1]])->assertCreated()->assertJsonPath('stamp_number', 1);
+    }
+
+    public function test_expiry_does_not_restore_a_purchase_forfeited_on_a_full_card(): void
+    {
+        $phone = '080000000206';
+        $this->travelTo('2024-11-25 10:00:00');
+        $this->stampOrders($phone, 10);
+        $id = $this->posOrder(['customer_phone' => $phone]);
+        $this->travelTo('2025-03-01 10:00:00');
+        $this->api('post', '/api/pos/stamps', ['order_id' => $id])->assertUnprocessable()->assertJsonPath('reason', 'card_full');
+        $new = $this->posOrder(['customer_phone' => $phone]);
+        $this->api('post', '/api/pos/stamps', ['order_id' => $new])->assertCreated()->assertJsonPath('stamp_number', 1);
     }
 
     public function test_the_card_is_valid_for_three_months_from_its_first_stamps_issue(): void

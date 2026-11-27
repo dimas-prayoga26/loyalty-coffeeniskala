@@ -103,7 +103,7 @@ class LoyaltyRegistrationTest extends TestCase
         $this->service->registerOrRetrieve('0800-0000-0016');
     }
 
-    public function test_a_customer_without_an_active_card_gets_a_new_one(): void
+    public function test_registration_keeps_the_full_card_until_redemption(): void
     {
         $this->travelTo('2024-11-25 10:00:00');
         $first = $this->service->registerOrRetrieve('0800-0000-0004');
@@ -112,12 +112,18 @@ class LoyaltyRegistrationTest extends TestCase
         $again = $this->service->registerOrRetrieve('0800-0000-0004');
 
         $this->assertFalse($again->customerCreated);
+        $this->assertFalse($again->cardCreated);
+        $this->assertTrue($again->card->is($first->card));
+        $this->assertSame(1, $first->customer->cards()->count());
+
+        $first->card->update(['status' => LoyaltyCardStatus::Redeemed]);
+        $again = $this->service->registerOrRetrieve('0800-0000-0004');
         $this->assertTrue($again->cardCreated);
         $this->assertFalse($again->card->is($first->card));
         $this->assertSame('24110002', $again->card->card_number);
         $this->assertSame(LoyaltyCardStatus::Active, $again->card->status);
 
-        $this->assertSame(LoyaltyCardStatus::Completed, $first->card->fresh()->status);
+        $this->assertSame(LoyaltyCardStatus::Redeemed, $first->card->fresh()->status);
         $this->assertSame(2, $first->customer->cards()->count());
     }
 

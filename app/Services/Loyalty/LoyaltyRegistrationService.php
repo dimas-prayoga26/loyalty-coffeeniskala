@@ -61,7 +61,10 @@ class LoyaltyRegistrationService
             // pin stays NULL: the first PIN is the number's last 4 digits.
         ]);
 
-        $card = $customer->activeCard()->lockForUpdate()->first();
+        LoyaltyCard::expireOverdue($customer->id);
+        $card = $customer->cards()->where('status', LoyaltyCardStatus::Completed)
+            ->oldest('id')->lockForUpdate()->first()
+            ?? $customer->activeCard()->lockForUpdate()->first();
 
         $cardCreated = $card === null;
         $card ??= $this->issueCard($customer);
@@ -70,9 +73,7 @@ class LoyaltyRegistrationService
     }
 
     /**
-     * A new customer, or one whose earlier cards are no longer active,
-     * gets a new active card. What happens to a non-active card (e.g. a
-     * full card waiting for its reward) is up to the stamp/redemption rules.
+     * Issue a card only after all earlier cards are redeemed or expired.
      */
     private function issueCard(LoyaltyCustomer $customer): LoyaltyCard
     {

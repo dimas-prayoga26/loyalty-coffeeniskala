@@ -9,6 +9,7 @@ use App\Models\LoyaltyCard;
 use App\Models\LoyaltyCustomer;
 use App\Models\LoyaltyRedemption;
 use App\Models\LoyaltyReward;
+use App\Models\Pos\PosOrder;
 use App\Support\WhatsAppNumber;
 use Illuminate\Support\Facades\DB;
 
@@ -99,7 +100,11 @@ class LoyaltyRedemptionService
             ->every(fn (array $reward) => $redeemed->contains($reward['stamps']));
 
         if ($allRedeemed) {
-            $card->update(['status' => LoyaltyCardStatus::Redeemed]);
+            // A delayed POS callback or sync must not award an order already
+            // placed while the customer was waiting to redeem this full card.
+            $card->status = LoyaltyCardStatus::Redeemed;
+            $card->last_blocked_order_id = PosOrder::query()->max('id');
+            $card->save();
         }
     }
 }

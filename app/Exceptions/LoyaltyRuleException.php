@@ -54,6 +54,11 @@ class LoyaltyRuleException extends RuntimeException
         return new self('daily_limit', 'Nomor ini sudah dapat stamp hari ini.');
     }
 
+    public static function cardFull(): self
+    {
+        return new self('card_full', 'Kartu penuh saat transaksi. Stamp untuk transaksi ini hangus.');
+    }
+
     public static function invalidPhone(): self
     {
         return new self('invalid_phone', 'Nomor HP tidak valid.');

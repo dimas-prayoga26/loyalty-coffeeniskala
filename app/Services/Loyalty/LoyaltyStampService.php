@@ -9,9 +9,8 @@ use App\Models\LoyaltyCard;
 use App\Models\LoyaltyStamp;
 use App\Models\Pos\PosOrder;
 use Carbon\CarbonInterface;
-use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
-use RuntimeException;
 
 /**
  * Gives a POS order its one stamp. The order is read from the POS database,
@@ -21,8 +20,8 @@ use RuntimeException;
  * saving, loyalty:sync-stamps later): loyalty_stamps.order_id is unique, a
  * repeat returns the stamp already given.
  *
- * A card that reaches stamps_per_card becomes Completed; the next stamp
- * goes on a new card (registerOrRetrieve issues it). A card's first stamp
+ * A full card stays Completed until its rewards are redeemed or it expires.
+ * Purchases made during that interval forfeit their stamp. A card's first stamp
  * sets its expires_at (LoyaltyCard::expiryAfterFirstStamp()). An Active
  * card past it becomes Expired instead of taking the stamp: its stamps
  * start again from 0, and this stamp is stamp 1 of a new card, with a new
@@ -50,40 +49,27 @@ class LoyaltyStampService
 
         $this->assertEligible($order);
 
-        for ($attempt = 1; ; $attempt++) {
-            try {
+        try {
+            return DB::transaction(function () use ($order, $cashierId) {
                 $registration = $this->registration->registerOrRetrieve(
                     (string) $order->customer_phone,
                     $this->customerNameOf($order),
                 );
-            } catch (InvalidWhatsAppNumberException) {
-                throw LoyaltyRuleException::invalidPhone();
-            }
-
-            try {
-                $stamp = DB::transaction(fn () => $this->addStamp($registration->card->id, $order, $cashierId));
-            } catch (UniqueConstraintViolationException $e) {
-                // The same order stamped by a concurrent call (order_id),
-                // or another order took this stamp number first.
-                if ($existing = $this->existingStamp($orderId)) {
+                // Registration holds the same customer lock as redemption.
+                // Recheck after acquiring it in case another callback just won.
+                if ($existing = LoyaltyStamp::query()->where('order_id', $order->id)->lockForUpdate()->first()) {
                     return new LoyaltyStampResult($existing, created: false);
                 }
-                if ($attempt >= self::ATTEMPTS) {
-                    throw $e;
+                $card = $registration->card;
+                if ($card->status === LoyaltyCardStatus::Completed || $this->wasBlockedAtCheckout($card, $order)) {
+                    throw LoyaltyRuleException::cardFull();
                 }
+                $stamp = $this->addStamp($card, $order, $cashierId);
 
-                continue;
-            }
-
-            if ($stamp !== null) {
                 return new LoyaltyStampResult($stamp, created: true, customerCreated: $registration->customerCreated);
-            }
-
-            // The card had just expired, or a concurrent stamp filled it:
-            // the next attempt gets the customer's new card.
-            if ($attempt >= self::ATTEMPTS) {
-                throw new RuntimeException("Order #{$orderId}: no active card to stamp.");
-            }
+            }, self::ATTEMPTS);
+        } catch (InvalidWhatsAppNumberException) {
+            throw LoyaltyRuleException::invalidPhone();
         }
     }
 
@@ -101,18 +87,25 @@ class LoyaltyStampService
         }
     }
 
-    private function addStamp(int $cardId, PosOrder $order, ?int $cashierId): ?LoyaltyStamp
+    private function wasBlockedAtCheckout(LoyaltyCard $card, PosOrder $order): bool
     {
-        $card = LoyaltyCard::query()->lockForUpdate()->findOrFail($cardId);
+        return LoyaltyCard::query()->where('loyalty_customer_id', $card->loyalty_customer_id)
+            ->where(function (Builder $query) use ($order) {
+                // The order that actually redeemed the last reward may itself
+                // qualify. An earlier partial redemption cannot be replayed.
+                $query->where(fn (Builder $redeemed) => $redeemed
+                    ->where('last_blocked_order_id', '>=', $order->id)
+                    ->whereRaw('COALESCE((SELECT r.order_id FROM loyalty_redemptions r
+                        WHERE r.loyalty_card_id = loyalty_cards.id ORDER BY r.id DESC LIMIT 1), 0) <> ?', [$order->id]))
+                    ->orWhere(fn (Builder $expired) => $expired
+                        ->where('status', LoyaltyCardStatus::Expired)
+                        ->where('total_stamps', '>=', config('loyalty.stamps_per_card'))
+                        ->where('expires_at', '>=', $order->order_date ?? now()));
+            })->exists();
+    }
 
-        if ($card->status === LoyaltyCardStatus::Active && $card->isOverdue()) {
-            $card->update(['status' => LoyaltyCardStatus::Expired]);
-        }
-
-        if ($card->status !== LoyaltyCardStatus::Active) {
-            return null;
-        }
-
+    private function addStamp(LoyaltyCard $card, PosOrder $order, ?int $cashierId): LoyaltyStamp
+    {
         // Checked under the card lock: two orders of one number at once
         // can't both take the day's stamp.
         $stampedAt = $order->order_date ?? now();

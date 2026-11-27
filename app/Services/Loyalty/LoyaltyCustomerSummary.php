@@ -66,6 +66,7 @@ final class LoyaltyCustomerSummary
             // Off (Program Promo): the POS shows no stamp card at all.
             'program_active' => StampCardProgram::isActive(),
             'registered' => true,
+            'stamp_blocked_by_full_card' => $current?->status === LoyaltyCardStatus::Completed,
             'customer' => [
                 'code' => $customer->customer_code,
                 'name' => $customer->customer_name,
@@ -142,7 +143,7 @@ final class LoyaltyCustomerSummary
         $current = self::currentCard($customer);
 
         $cards = $customer->cards
-            ->filter(fn (LoyaltyCard $card) => $card->status === LoyaltyCardStatus::Completed && ! $card->is($current))
+            ->filter(fn (LoyaltyCard $card) => in_array($card->status, self::OPEN, true) && ! $card->is($current))
             ->prepend($current)
             ->filter();
 
@@ -161,12 +162,13 @@ final class LoyaltyCustomerSummary
     }
 
     /**
-     * The Active card, else the newest card (full, waiting for its next
-     * stamp to open a new one).
+     * A full card waiting for redemption takes precedence over an active
+     * card already issued under the previous rollover rule.
      */
     private static function currentCard(LoyaltyCustomer $customer): ?LoyaltyCard
     {
-        return $customer->cards->first(fn (LoyaltyCard $card) => $card->status === LoyaltyCardStatus::Active)
+        return $customer->cards->first(fn (LoyaltyCard $card) => $card->status === LoyaltyCardStatus::Completed)
+            ?? $customer->cards->first(fn (LoyaltyCard $card) => $card->status === LoyaltyCardStatus::Active)
             ?? $customer->cards->last();
     }
 
