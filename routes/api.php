@@ -33,4 +33,6 @@ Route::prefix('pos')
         Route::get('/redemptions', 'redemptions');
         // The members, with all the stamps each has earned.
         Route::get('/members', 'members');
+        // A forgotten PIN: back to the last 4 digits of the number.
+        Route::post('/members/{customer}/reset-pin', 'resetMemberPin')->whereNumber('customer');
     });

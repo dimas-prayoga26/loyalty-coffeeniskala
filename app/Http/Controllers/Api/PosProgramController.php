@@ -195,6 +195,18 @@ class PosProgramController extends Controller
     }
 
     /**
+     * POST /api/pos/members/{customer}/reset-pin: a member forgot their PIN
+     * (Member Stamp Card → Reset PIN, admins only). Their PIN is the last 4
+     * digits of their number again, to be replaced on their next visit.
+     */
+    public function resetMemberPin(LoyaltyCustomer $customer): JsonResponse
+    {
+        $customer->resetPin();
+
+        return response()->json(['id' => $customer->id, 'own_pin' => false]);
+    }
+
+    /**
      * GET /api/pos/stamps?page=&per_page=&q=: the stamps given, newest
      * first, with the order that earned each and its cashier. A stamp whose
      * order the POS deleted keeps the order code; one given without an order

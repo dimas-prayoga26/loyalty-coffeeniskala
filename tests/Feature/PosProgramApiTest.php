@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\LoyaltyCustomer;
 use App\Models\LoyaltyReward;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -250,12 +252,18 @@ class PosProgramApiTest extends TestCase
             ->assertJsonPath('data.0.customer.phone', '6280000000331')
             ->assertJsonPath('data.0.total_stamps', 12)
             ->assertJsonPath('data.0.cards', 2)
+            ->assertJsonCount(1, 'data.0.card_history')
+            ->assertJsonPath('data.0.card_history.0.number', now()->format('ym').'0001')
+            ->assertJsonPath('data.0.card_history.0.status', 'redeemed')
+            ->assertJsonPath('data.0.card_history.0.stamps', 10)
+            ->assertJsonCount(2, 'data.0.card_history.0.redemptions')
             ->assertJsonPath('data.0.card.stamps', 2)
             ->assertJsonPath('data.0.card.status', 'active')
             ->assertJsonPath('data.0.rewards_redeemed', 2)
             ->assertJsonPath('data.0.rewards_ready', 0)
             ->assertJsonPath('data.1.customer.phone', '6280000000332')
             ->assertJsonPath('data.1.total_stamps', 3)
+            ->assertJsonPath('data.1.card_history', [])
             // Issued after the first member's two cards: the third of the month.
             ->assertJsonPath('data.1.card.number', now()->format('ym').'0003')
             ->assertJsonPath('data.1.card.stamps', 3)
@@ -278,6 +286,33 @@ class PosProgramApiTest extends TestCase
             ->assertJsonPath('meta.last_page', 2)
             ->assertJsonPath('data.0.customer.phone', '6280000000332');
         $this->api('get', '/api/pos/members?q=089999999999')->assertJsonPath('meta.total', 0);
+    }
+
+    public function test_a_member_pin_is_reset_to_the_last_four_digits_of_the_number(): void
+    {
+        $this->stampOrders('080000000341', 1);
+        $customer = LoyaltyCustomer::query()->where('phone_number', '6280000000341')->firstOrFail();
+        $this->api('get', '/api/pos/members?q=080000000341')->assertJsonPath('data.0.own_pin', false);
+
+        $customer->changePin('2468');
+        RateLimiter::hit($customer->pinAttemptsKey(), 900);
+        $this->api('get', '/api/pos/members?q=080000000341')->assertJsonPath('data.0.own_pin', true);
+
+        $this->flushHeaders()->postJson("/api/pos/members/{$customer->id}/reset-pin")->assertUnauthorized();
+        $this->assertFalse($customer->refresh()->hasDefaultPin());
+        $this->api('post', "/api/pos/members/{$customer->id}/reset-pin")
+            ->assertOk()
+            ->assertExactJson(['id' => $customer->id, 'own_pin' => false]);
+
+        $customer->refresh();
+        $this->assertTrue($customer->hasDefaultPin());
+        $this->assertTrue($customer->checkPin('0341'));
+        $this->assertFalse($customer->checkPin('2468'));
+        // Locked out by wrong PINs before: free to try again.
+        $this->assertSame(0, RateLimiter::attempts($customer->pinAttemptsKey()));
+        $this->api('get', '/api/pos/members?q=080000000341')->assertJsonPath('data.0.own_pin', false);
+
+        $this->api('post', '/api/pos/members/999999999/reset-pin')->assertNotFound();
     }
 
     private function api(string $method, string $uri, array $data = []): TestResponse

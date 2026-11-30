@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 
 #[Fillable(['customer_name', 'phone_number'])]
 #[Hidden(['pin'])]
@@ -64,6 +65,24 @@ class LoyaltyCustomer extends Model
     public function changePin(string $pin): void
     {
         $this->forceFill(['pin' => $pin])->save();
+    }
+
+    /** The RateLimiter key counting this customer's wrong PINs. */
+    public function pinAttemptsKey(): string
+    {
+        return 'verify-pin:'.$this->getKey();
+    }
+
+    /**
+     * A forgotten PIN (reset by an admin from the POS): back to the first
+     * PIN, the last 4 digits of the number, which the customer must replace
+     * on their next visit; a lock from wrong PINs is lifted too. A card page
+     * still open blurs again until a new PIN is set.
+     */
+    public function resetPin(): void
+    {
+        $this->forceFill(['pin' => null])->save();
+        RateLimiter::clear($this->pinAttemptsKey());
     }
 
     /**

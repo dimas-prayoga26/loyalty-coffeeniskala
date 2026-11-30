@@ -451,6 +451,52 @@ class CustomerVerificationTest extends TestCase
             ->assertDontSee('19 Februari 2027');
     }
 
+    public function test_card_history_keeps_expired_and_redeemed_cards_after_a_new_card_is_issued(): void
+    {
+        $phone = '0800-0000-0301';
+        $code = $this->customerWithStamps($phone, null, 10);
+        $this->redeem($code, 5, '2026-10-03 14:33:00');
+        $this->redeem($code, 10, '2026-10-08 14:33:00');
+        $customer = LoyaltyCustomer::where('customer_code', $code)->sole();
+        $redeemed = $customer->cards()->sole();
+        $redeemed->update(['status' => LoyaltyCardStatus::Redeemed]);
+        $this->customerWithStamps($phone, null, 3);
+        $expired = $customer->activeCard()->sole();
+        $expired->forceFill(['expires_at' => now()->subDay()])->save();
+        $active = app(LoyaltyRegistrationService::class)->registerOrRetrieve($phone)->card;
+
+        $this->verify($phone, '0301');
+        $this->get('/verify-success/'.$code.'?kartu='.$redeemed->card_number)->assertOk()
+            ->assertDontSee('Riwayat kartu')
+            ->assertDontSee('Ditukar 3 Oktober 2026');
+
+        $customer->changePin('2468');
+        $this->verify($phone, '2468');
+        $url = route('verify.success', $code);
+        $this->get($url)->assertOk()
+            ->assertSee('1 / 3')
+            ->assertSee('aria-label="Kartu stamp '.$active->card_number.'"', false)
+            ->assertSee('href="'.$url.'?kartu='.$expired->card_number.'"', false)
+            ->assertDontSee('Kartu kedaluwarsa')
+            ->assertDontSee('Semua hadiah ditukar');
+        $this->get($url.'?kartu='.$expired->card_number)->assertOk()
+            ->assertSee('2 / 3')
+            ->assertSeeInOrder(['3 dari 10 stamp terkumpul', 'Kartu kedaluwarsa', 'Berakhir'])
+            ->assertSee('href="'.$url.'?kartu='.$active->card_number.'"', false)
+            ->assertSee('href="'.$url.'?kartu='.$redeemed->card_number.'"', false);
+        $this->get($url.'?kartu='.$redeemed->card_number)->assertOk()
+            ->assertSee('3 / 3')
+            ->assertSeeInOrder(['10 dari 10 stamp terkumpul', 'Semua hadiah ditukar'])
+            ->assertSee('Ditukar 3 Oktober 2026')
+            ->assertSee('Ditukar 8 Oktober 2026');
+
+        $otherCode = $this->customerWithStamps('0800-0000-0302', null, 1);
+        $otherNumber = $this->cardNumberOf($otherCode);
+        $this->get($url.'?kartu='.$otherNumber)->assertOk()
+            ->assertSee('aria-label="Kartu stamp '.$active->card_number.'"', false)
+            ->assertDontSee('aria-label="Kartu stamp '.$otherNumber.'"', false);
+    }
+
     public function test_the_card_says_when_a_reward_was_handed_over(): void
     {
         $code = $this->customerWithStamps('0800-0000-0301', null, 6, pin: '2468');

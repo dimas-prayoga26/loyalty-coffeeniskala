@@ -108,9 +108,12 @@ final class LoyaltyCustomerSummary
                 'phone' => $customer->phone_number,
             ],
             'registered_at' => $customer->created_at?->toIso8601String(),
+            // false: still the first PIN (the last 4 digits of the number).
+            'own_pin' => ! $customer->hasDefaultPin(),
             'total_stamps' => (int) $customer->getAttribute('stamps_count'),
             'last_stamp_at' => $lastStampAt ? Carbon::parse($lastStampAt)->toIso8601String() : null,
             'cards' => $customer->cards->count(),
+            'card_history' => self::cardHistory($customer),
             'card' => $current ? [
                 'number' => $current->card_number,
                 'stamps' => $current->total_stamps,
@@ -122,6 +125,28 @@ final class LoyaltyCustomerSummary
             'rewards_redeemed' => (int) $customer->getAttribute('redemptions_count'),
             'rewards_ready' => (int) collect(self::readyRewards($customer, $rewards))->sum('count'),
         ];
+    }
+
+    /**
+     * @return Collection<int, array{number: string, status: string, stamps: int, redemptions: Collection<int, array{id: int, label: string, redeemed_at: Carbon}>}>
+     */
+    public static function cardHistory(LoyaltyCustomer $customer): Collection
+    {
+        return $customer->cards
+            ->whereIn('status', [LoyaltyCardStatus::Expired, LoyaltyCardStatus::Redeemed])
+            ->sortBy([['created_at', 'desc'], ['id', 'desc']])
+            ->values()
+            ->map(fn (LoyaltyCard $card) => [
+                'number' => $card->card_number,
+                'status' => $card->status->value,
+                'stamps' => $card->total_stamps,
+                'redemptions' => $card->redemptions->sortBy('redeemed_at')->values()
+                    ->map(fn (LoyaltyRedemption $redemption) => [
+                        'id' => $redemption->id,
+                        'label' => $redemption->reward->reward_name,
+                        'redeemed_at' => $redemption->redeemed_at,
+                    ]),
+            ]);
     }
 
     private static function stampsToday(LoyaltyCustomer $customer): int
@@ -143,22 +168,31 @@ final class LoyaltyCustomerSummary
         $current = self::currentCard($customer);
 
         $cards = $customer->cards
-            ->filter(fn (LoyaltyCard $card) => in_array($card->status, self::OPEN, true) && ! $card->is($current))
+            ->sortBy([['created_at', 'desc'], ['id', 'desc']])
+            ->reject(fn (LoyaltyCard $card) => $card->is($current))
             ->prepend($current)
             ->filter();
 
-        return $cards->values()->map(fn (LoyaltyCard $card) => [
-            'customerCode' => $customer->customer_code,
-            'customerName' => $customer->customer_name,
-            'cardNumber' => $card->card_number,
-            'phone' => $customer->phone_number,
-            'stamps' => $card->stamps->pluck('stamped_at')->all(),
-            'slots' => (int) config('loyalty.stamps_per_card'),
-            'status' => $card->status,
-            'redeemedRewards' => self::redeemedOn($card)->all(),
-            'redeemedAt' => self::redeemedAtOn($card)->all(),
-            'expiresAt' => $card->expires_at,
-        ]);
+        $rewards = StampCardProgram::rewards(all: true);
+
+        return $cards->values()->map(function (LoyaltyCard $card) use ($customer, $rewards): array {
+            $redeemed = self::redeemedOn($card);
+
+            return [
+                'customerCode' => $customer->customer_code,
+                'customerName' => $customer->customer_name,
+                'cardNumber' => $card->card_number,
+                'phone' => $customer->phone_number,
+                'stamps' => $card->stamps->pluck('stamped_at')->all(),
+                'slots' => (int) config('loyalty.stamps_per_card'),
+                'status' => $card->status,
+                'redeemedRewards' => $redeemed->all(),
+                'rewards' => $rewards->filter(fn (array $reward) => $redeemed->contains($reward['stamps'])
+                    || ($card->status !== LoyaltyCardStatus::Redeemed && $reward['active']))->values()->all(),
+                'redeemedAt' => self::redeemedAtOn($card)->all(),
+                'expiresAt' => $card->expires_at,
+            ];
+        });
     }
 
     /**
@@ -169,7 +203,7 @@ final class LoyaltyCustomerSummary
     {
         return $customer->cards->first(fn (LoyaltyCard $card) => $card->status === LoyaltyCardStatus::Completed)
             ?? $customer->cards->first(fn (LoyaltyCard $card) => $card->status === LoyaltyCardStatus::Active)
-            ?? $customer->cards->last();
+            ?? $customer->cards->sortBy([['created_at', 'desc'], ['id', 'desc']])->first();
     }
 
     /**

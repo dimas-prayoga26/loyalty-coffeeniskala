@@ -1,0 +1,13 @@
+<x-loyalty.stamp-card
+    :customer-code="$card['customerCode']"
+    :card-number="$card['cardNumber']"
+    :customer-name="$card['customerName']"
+    :phone="$card['phone']"
+    :stamps="$card['stamps']"
+    :slots="$card['slots']"
+    :status="$card['status']"
+    :rewards="$card['rewards']"
+    :redeemed-rewards="$card['redeemedRewards']"
+    :redeemed-at="$card['redeemedAt']"
+    :expires-at="$card['expiresAt']"
+/>

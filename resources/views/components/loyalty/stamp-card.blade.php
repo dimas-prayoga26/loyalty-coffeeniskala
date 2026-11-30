@@ -316,6 +316,8 @@
                 </footer>
             </div>
 
+            {{-- A finished card: one rubber stamp across it, the same for
+                 both endings, only the word differs. --}}
             @if ($overlay)
                 <div class="stamp-card__overlay" aria-hidden="true">
                     <span class="stamp-card__overlay-label">{{ $overlay }}</span>

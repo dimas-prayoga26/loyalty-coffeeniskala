@@ -23,6 +23,7 @@ Route::controller(CustomerVerificationController::class)->group(function () {
 if (app()->isLocal()) {
     Route::get('/preview/stamp-card', function () {
         $daysAgo = fn (int ...$days) => array_map(fn ($d) => now()->subDays($d), $days);
+        $firstExpiredStamp = now()->subMonthsNoOverflow((int) config('loyalty.card_valid_months') + 1);
 
         return view('loyalty.stamp-card-preview', ['samples' => [
             [
@@ -90,6 +91,17 @@ if (app()->isLocal()) {
                 'stamps' => $daysAgo(140, 128, 119, 110, 101, 95, 88, 80, 71, 66),
                 'status' => LoyaltyCardStatus::Redeemed,
                 'redeemedAt' => [5 => now()->subDays(98)->setTime(16, 5), 10 => now()->subDays(64)->setTime(11, 48)],
+            ],
+            [
+                'anchor' => 'kedaluwarsa',
+                'title' => 'Kartu kedaluwarsa',
+                'description' => 'Masa berlaku berakhir saat kartu berisi 3 dari 10 stamp.',
+                'customerName' => 'Rina Maharani',
+                'customerCode' => '26110003',
+                'cardNumber' => $firstExpiredStamp->format('ym').'0007',
+                'phone' => '6285711122233',
+                'stamps' => [$firstExpiredStamp, $firstExpiredStamp->copy()->addWeek(), $firstExpiredStamp->copy()->addWeeks(2)],
+                'status' => LoyaltyCardStatus::Expired,
             ],
         ]]);
     })->name('preview.stamp-card');

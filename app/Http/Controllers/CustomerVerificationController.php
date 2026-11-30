@@ -118,7 +118,6 @@ class CustomerVerificationController extends Controller
 
         $locked = $customer->hasDefaultPin();
         $cards = LoyaltyCustomerSummary::cardsForDisplay($customer);
-
         if ($locked) {
             // Behind the blur: the current card's stickers only. Anyone who
             // knows the number knows the first PIN, so the visit dates (and
@@ -132,14 +131,21 @@ class CustomerVerificationController extends Controller
             ]);
         }
 
+        $number = $request->query('kartu');
+        $index = (int) $cards->search(fn (array $card) => $card['cardNumber'] === $number);
+        $card = $cards->get($index);
+
         return response()->view('verify.success', [
             'customerCode' => $customer->customer_code,
             'customerName' => $customer->customer_name,
             'locked' => $locked,
-            'cards' => $cards,
-            // The current card ran out: its stamps start again from 0 with
-            // the next order (a new card).
-            'cardExpired' => ! $locked && ($cards->first()['status'] ?? null) === LoyaltyCardStatus::Expired,
+            'card' => $card,
+            'cardCount' => $cards->count(),
+            'cardPosition' => $index + 1,
+            'previousNumber' => $cards->get($index - 1)['cardNumber'] ?? null,
+            'nextNumber' => $cards->get($index + 1)['cardNumber'] ?? null,
+            'isHistory' => in_array($card['status'] ?? null, [LoyaltyCardStatus::Expired, LoyaltyCardStatus::Redeemed], true),
+            'cardExpired' => ! $locked && $index === 0 && ($card['status'] ?? null) === LoyaltyCardStatus::Expired,
         ])->header('Cache-Control', 'no-store, private');
     }
 
@@ -271,7 +277,7 @@ class CustomerVerificationController extends Controller
      */
     private function checkPin(LoyaltyCustomer $customer, string $pin, string $field = 'pin'): void
     {
-        $key = 'verify-pin:'.$customer->getKey();
+        $key = $customer->pinAttemptsKey();
 
         if (RateLimiter::tooManyAttempts($key, self::PIN_ATTEMPTS)) {
             throw $this->pinLocked($key, $field);

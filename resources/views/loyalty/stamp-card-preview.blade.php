@@ -11,7 +11,7 @@
 
         <div class="mt-10 grid gap-x-8 gap-y-12 lg:grid-cols-2">
             @foreach ($samples as $sample)
-                <section id="contoh-{{ $loop->iteration }}" class="scroll-mt-4">
+                <section id="{{ $sample['anchor'] ?? 'contoh-'.$loop->iteration }}" class="scroll-mt-4">
                     <h2 class="text-sm font-semibold">{{ $sample['title'] }}</h2>
                     <p class="mt-1 mb-4 text-sm text-espresso-600 dark:text-cream-200/70">{{ $sample['description'] }}</p>
                     <x-loyalty.stamp-card

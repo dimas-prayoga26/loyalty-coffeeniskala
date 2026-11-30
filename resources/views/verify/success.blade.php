@@ -23,20 +23,9 @@
                  stamp dates for this view. --}}
             <div class="pin-gate mt-6">
                 <div class="pin-gate__behind" aria-hidden="true" inert>
-                    @foreach ($cards as $card)
-                        <x-loyalty.stamp-card
-                            :customer-code="$card['customerCode']"
-                            :card-number="$card['cardNumber']"
-                            :customer-name="$card['customerName']"
-                            :phone="$card['phone']"
-                            :stamps="$card['stamps']"
-                            :slots="$card['slots']"
-                            :status="$card['status']"
-                            :redeemed-rewards="$card['redeemedRewards']"
-                            :redeemed-at="$card['redeemedAt'] ?? []"
-                            :expires-at="$card['expiresAt'] ?? null"
-                        />
-                    @endforeach
+                    @if ($card)
+                        @include('loyalty.customer-card', ['card' => $card])
+                    @endif
                 </div>
 
                 <form
@@ -95,23 +84,26 @@
                     </div>
                 </form>
             </div>
-        @else
-            {{-- Current card first, then full cards with a reward still to claim. --}}
-            @foreach ($cards as $card)
-                <x-loyalty.stamp-card
-                    class="mt-6"
-                    :customer-code="$card['customerCode']"
-                    :card-number="$card['cardNumber']"
-                    :customer-name="$card['customerName']"
-                    :phone="$card['phone']"
-                    :stamps="$card['stamps']"
-                    :slots="$card['slots']"
-                    :status="$card['status']"
-                    :redeemed-rewards="$card['redeemedRewards']"
-                    :redeemed-at="$card['redeemedAt'] ?? []"
-                    :expires-at="$card['expiresAt'] ?? null"
-                />
-            @endforeach
+        @elseif ($card)
+            <div class="mt-6">
+                @if ($cardCount > 1)
+                    <nav aria-label="Riwayat kartu" class="mb-3 flex items-center justify-between gap-3">
+                        <span class="font-serif font-bold">{{ $isHistory ? 'Riwayat kartu' : 'Kartu saya' }}</span>
+                        <div class="flex items-center gap-2">
+                            <a @if ($previousNumber) href="{{ route('verify.success', ['customerCode' => $customerCode, 'kartu' => $previousNumber]) }}" @else aria-disabled="true" @endif
+                                class="card-nav-arrow" aria-label="Kartu sebelumnya" title="Kartu sebelumnya">
+                                <span aria-hidden="true">‹</span>
+                            </a>
+                            <span class="text-sm tabular-nums" aria-label="Kartu {{ $cardPosition }} dari {{ $cardCount }}">{{ $cardPosition }} / {{ $cardCount }}</span>
+                            <a @if ($nextNumber) href="{{ route('verify.success', ['customerCode' => $customerCode, 'kartu' => $nextNumber]) }}" @else aria-disabled="true" @endif
+                                class="card-nav-arrow" aria-label="Kartu berikutnya" title="Kartu berikutnya">
+                                <span aria-hidden="true">›</span>
+                            </a>
+                        </div>
+                    </nav>
+                @endif
+                @include('loyalty.customer-card', ['card' => $card])
+            </div>
         @endif
 
         <p class="mt-8 flex flex-wrap justify-center gap-x-6 gap-y-3 text-center text-sm">

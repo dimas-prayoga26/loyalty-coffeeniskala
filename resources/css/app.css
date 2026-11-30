@@ -50,6 +50,18 @@
    placed one by one, the rubber stamp lands last. The print stays still.
    ------------------------------------------------------------------------ */
 @layer components {
+    .card-nav-arrow {
+        @apply inline-flex size-11 items-center justify-center rounded-full border border-current/25 text-2xl leading-none;
+    }
+
+    .card-nav-arrow[href]:is(:hover, :focus-visible) {
+        @apply border-current bg-current/10;
+    }
+
+    .card-nav-arrow[aria-disabled="true"] {
+        @apply opacity-35;
+    }
+
     .brand-logo {
         display: inline-block;
         flex: none;
@@ -1273,11 +1285,9 @@
         opacity: 0.55;
     }
 
-    .stamp-card.is-expired .paper-card__frame {
-        filter: grayscale(1);
-    }
-
+    /* The stamp is sized against the card (cqi), like the print. */
     .stamp-card__overlay {
+        container-type: inline-size;
         position: absolute;
         inset: 0;
         display: grid;
@@ -1299,8 +1309,10 @@
         mask: var(--ink-speckle) 0 0 / 120px;
     }
 
+    /* KEDALUWARSA is the longer word: the same stamp, a size smaller on a
+       narrow card so it stays on the card. */
     .stamp-card.is-expired .stamp-card__overlay-label {
-        color: var(--color-espresso-900);
+        font-size: clamp(1.125rem, 7cqi, 1.75rem);
     }
 }
 
