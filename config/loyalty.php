@@ -49,6 +49,9 @@ return [
     | A POS order earns one stamp when it has a customer phone, its type is
     | listed here (the POS only keeps the phone of Offline orders) and its
     | total_with_tax (what the customer pays) is at least the minimum.
+    | Bundling (menus of a Kategori Promo, categories.is_bundle) earns no
+    | stamp: its share of the total is left out, and an order of bundling
+    | only gets none.
     |
     */
 

@@ -157,10 +157,48 @@ class LoyaltyStampService
             throw LoyaltyRuleException::orderTypeNotEligible((string) $order->order_type);
         }
 
-        $minimum = (int) config('loyalty.stamp_min_order_total');
-        if ((float) $order->total_with_tax < $minimum) {
-            throw LoyaltyRuleException::belowMinimum($minimum);
+        // Bundling (Kategori Promo packages) earns no stamp: only the rest of
+        // the order counts toward the minimum.
+        [$total, $hasBundle] = $this->stampTotalOf($order);
+        if ($hasBundle && $total <= 0) {
+            throw LoyaltyRuleException::bundleOnly();
         }
+
+        $minimum = (int) config('loyalty.stamp_min_order_total');
+        if ($total < $minimum) {
+            throw LoyaltyRuleException::belowMinimum($minimum, $hasBundle);
+        }
+    }
+
+    /**
+     * What the customer pays for the part of $order that can earn a stamp:
+     * total_with_tax less the share of its bundling lines (menus of a
+     * category marked is_bundle in the POS), by line value, so tax and
+     * charges follow each line. A line whose menu was deleted counts as a
+     * normal menu.
+     *
+     * @return array{0: float, 1: bool} [total, has bundling]
+     */
+    private function stampTotalOf(PosOrder $order): array
+    {
+        $lines = $order->getConnection()->table('order_items as oi')
+            ->leftJoin('menu_items as mi', 'mi.id', '=', 'oi.menu_item_id')
+            ->leftJoin('categories as c', 'c.id', '=', 'mi.category_id')
+            ->where('oi.order_id', $order->id)
+            ->selectRaw('COALESCE(SUM(oi.price), 0) AS all_lines')
+            ->selectRaw('COALESCE(SUM(CASE WHEN c.is_bundle = 1 THEN oi.price ELSE 0 END), 0) AS bundle_lines')
+            ->selectRaw('COALESCE(SUM(CASE WHEN c.is_bundle = 1 THEN 1 ELSE 0 END), 0) AS bundle_count')
+            ->first();
+
+        $total = (float) $order->total_with_tax;
+        if ((int) $lines->bundle_count === 0) {
+            return [$total, false];
+        }
+
+        $all = (float) $lines->all_lines;
+        $others = $all - (float) $lines->bundle_lines;
+
+        return [$all > 0 ? round($total * $others / $all, 2) : 0.0, true];
     }
 
     /**

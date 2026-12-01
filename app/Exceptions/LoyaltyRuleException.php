@@ -34,9 +34,16 @@ class LoyaltyRuleException extends RuntimeException
         return new self('order_type', "Order {$type} tidak mendapat stamp.");
     }
 
-    public static function belowMinimum(int $minimum): self
+    public static function belowMinimum(int $minimum, bool $withoutBundle = false): self
     {
-        return new self('below_minimum', 'Total order di bawah minimal stamp (Rp '.number_format($minimum, 0, ',', '.').').');
+        $total = $withoutBundle ? 'Total order di luar bundling' : 'Total order';
+
+        return new self('below_minimum', "{$total} di bawah minimal stamp (Rp ".number_format($minimum, 0, ',', '.').').');
+    }
+
+    public static function bundleOnly(): self
+    {
+        return new self('bundle_only', 'Menu bundling tidak mendapat stamp.');
     }
 
     public static function programInactive(): self

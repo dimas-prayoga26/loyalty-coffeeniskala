@@ -153,6 +153,43 @@ class PosLoyaltyApiTest extends TestCase
             ->assertJson(['stamp_number' => 1]);
     }
 
+    public function test_bundling_earns_no_stamp_and_is_left_out_of_the_minimum(): void
+    {
+        $phone = '080000000212';
+
+        $bundleOnly = $this->posOrder(['customer_phone' => $phone, 'total' => 150000, 'total_with_tax' => 150000]);
+        $this->orderLine($bundleOnly, 'Paket Uji', 150000, bundle: true);
+
+        // 140.000 paid, 90.000 of it a menu that is not bundling.
+        $belowWithoutBundle = $this->posOrder(['customer_phone' => $phone, 'total' => 140000, 'total_with_tax' => 140000]);
+        $this->orderLine($belowWithoutBundle, 'Paket Uji', 50000, bundle: true);
+        $this->orderLine($belowWithoutBundle, 'Kopi Uji', 90000);
+
+        $this->artisan('loyalty:sync-stamps')->assertSuccessful();
+        $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $bundleOnly]);
+        $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $belowWithoutBundle]);
+
+        // Tax follows the lines: 122.100 x 91.000 / 111.000 = 100.100.
+        $enough = $this->posOrder(['customer_phone' => $phone, 'total' => 111000, 'tax' => 11100, 'total_with_tax' => 122100]);
+        $this->orderLine($enough, 'Paket Uji', 20000, bundle: true);
+        $this->orderLine($enough, 'Kopi Uji', 91000);
+
+        $this->api('post', '/api/pos/stamps', ['order_id' => $bundleOnly])
+            ->assertUnprocessable()
+            ->assertJson(['reason' => 'bundle_only', 'message' => 'Menu bundling tidak mendapat stamp.']);
+
+        $this->api('post', '/api/pos/stamps', ['order_id' => $belowWithoutBundle])
+            ->assertUnprocessable()
+            ->assertJson([
+                'reason' => 'below_minimum',
+                'message' => 'Total order di luar bundling di bawah minimal stamp (Rp 100.000).',
+            ]);
+
+        $this->api('post', '/api/pos/stamps', ['order_id' => $enough])
+            ->assertCreated()
+            ->assertJson(['stamp_number' => 1]);
+    }
+
     public function test_a_number_earns_one_stamp_a_day(): void
     {
         $phone = '080000000211';
@@ -599,6 +636,25 @@ class PosLoyaltyApiTest extends TestCase
             'tax' => 0,
             'total_with_tax' => 100000,
             ...$overrides,
+        ]);
+    }
+
+    /**
+     * A line of a POS order: a menu of its own category, a Kategori Promo
+     * (bundling) one when $bundle.
+     */
+    private function orderLine(int $orderId, string $name, int $price, bool $bundle = false): void
+    {
+        $categoryId = DB::table('categories')->insertGetId(['name' => 'Uji '.uniqid('', true), 'is_bundle' => $bundle]);
+        $menuId = DB::table('menu_items')->insertGetId(['category_id' => $categoryId, 'name' => $name]);
+
+        DB::table('order_items')->insert([
+            'order_id' => $orderId,
+            'menu_item_id' => $menuId,
+            'name' => $name,
+            'quantity' => 1,
+            'price_per_quantity' => $price,
+            'price' => $price,
         ]);
     }
 }
