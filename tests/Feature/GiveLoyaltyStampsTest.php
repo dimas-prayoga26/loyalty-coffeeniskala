@@ -5,24 +5,29 @@ namespace Tests\Feature;
 use App\Enums\LoyaltyCardStatus;
 use App\Models\LoyaltyCard;
 use App\Models\LoyaltyCustomer;
+use App\Services\Loyalty\StampCardProgram;
 use App\Support\WhatsAppNumber;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
+use Tests\Concerns\CreatesLoyaltyOutlets;
 use Tests\TestCase;
 
 /**
- * loyalty:give-stamps (demo/tes). Runs on pos_live_raw; DatabaseTransactions
- * rolls every write back. 0800 numbers are never a customer's.
+ * loyalty:give-stamps (demo/tes): the stamps come from the HQ outlet.
+ * DatabaseTransactions rolls every write back. 0800 numbers are never a
+ * customer's.
  */
 class GiveLoyaltyStampsTest extends TestCase
 {
+    use CreatesLoyaltyOutlets;
     use DatabaseTransactions;
 
     protected function setUp(): void
     {
         parent::setUp();
 
-        config(['loyalty.stamps_per_card' => 10]);
+        StampCardProgram::updateRules(['stamps_per_card' => 10]);
+        $this->outlet();
         // Whatever LOYALTY_TEST_NUMBERS the local .env holds.
         WhatsAppNumber::allowTestNumbers([]);
     }
@@ -126,6 +131,7 @@ class GiveLoyaltyStampsTest extends TestCase
         $redeem = fn (int $rewardId) => $card->redemptions()->create([
             'loyalty_customer_id' => $card->loyalty_customer_id,
             'reward_id' => $rewardId,
+            'loyalty_outlet_id' => $this->outlet()->id,
             'redeemed_at' => now(),
         ]);
         $rewardIds = DB::table('loyalty_rewards')->pluck('id');

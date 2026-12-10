@@ -13,8 +13,8 @@ return new class extends Migration
             $table->foreignId('loyalty_card_id')
                 ->constrained('loyalty_cards')
                 ->restrictOnDelete();
-            // orders.id and users.id are INT UNSIGNED in the POS, so these
-            // can't be foreignId() (BIGINT): FK column types must match.
+            // The POS's orders.id and users.id (INT UNSIGNED). No foreign
+            // key: the POS tables are in each outlet's own database.
             // Unique: one POS order can earn at most one stamp, ever.
             $table->unsignedInteger('order_id')->nullable()->unique();
             // Copy of orders.order_code, the trace left if the POS deletes
@@ -26,12 +26,6 @@ return new class extends Migration
             $table->timestamps();
 
             $table->unique(['loyalty_card_id', 'stamp_number']);
-
-            // POS admins hard-delete orders (DELETE FROM orders). RESTRICT
-            // would make that fail; SET NULL keeps it working and keeps the
-            // stamp.
-            $table->foreign('order_id')->references('id')->on('orders')->nullOnDelete();
-            $table->foreign('created_by')->references('id')->on('users')->nullOnDelete();
         });
     }
 

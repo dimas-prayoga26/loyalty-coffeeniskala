@@ -2,8 +2,6 @@
 
 namespace App\Models;
 
-use App\Models\Pos\PosOrder;
-use App\Models\Pos\PosUser;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -11,11 +9,15 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * loyalty_customer_id duplicates the card's customer; whatever writes a
  * redemption must keep the two consistent.
+ *
+ * loyalty_outlet_id: the outlet that handed it over. order_id, order_code,
+ * menu_item_id (that outlet's POS ids), menu_name, redeemed_by and
+ * cashier_name are as its POS sent them.
  */
 #[Fillable([
-    'loyalty_customer_id', 'loyalty_card_id', 'reward_id',
-    'order_id', 'menu_item_id', 'menu_name',
-    'redeemed_by', 'redeemed_at',
+    'loyalty_customer_id', 'loyalty_card_id', 'reward_id', 'loyalty_outlet_id',
+    'order_id', 'order_code', 'menu_item_id', 'menu_name',
+    'redeemed_by', 'cashier_name', 'redeemed_at',
 ])]
 class LoyaltyRedemption extends Model
 {
@@ -51,20 +53,10 @@ class LoyaltyRedemption extends Model
     }
 
     /**
-     * The POS order the reward went out with (null: redeemed outside an order).
-     *
-     * @return BelongsTo<PosOrder, $this>
+     * @return BelongsTo<LoyaltyOutlet, $this>
      */
-    public function order(): BelongsTo
+    public function outlet(): BelongsTo
     {
-        return $this->belongsTo(PosOrder::class, 'order_id');
-    }
-
-    /**
-     * @return BelongsTo<PosUser, $this>
-     */
-    public function redeemedBy(): BelongsTo
-    {
-        return $this->belongsTo(PosUser::class, 'redeemed_by');
+        return $this->belongsTo(LoyaltyOutlet::class, 'loyalty_outlet_id');
     }
 }

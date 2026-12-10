@@ -1,6 +1,10 @@
 <?php
 
 use App\Enums\LoyaltyCardStatus;
+use App\Http\Controllers\Admin\ActivityLogController;
+use App\Http\Controllers\Admin\LoginController;
+use App\Http\Controllers\Admin\OutletController;
+use App\Http\Controllers\Admin\OutletTokenController;
 use App\Http\Controllers\CustomerVerificationController;
 use Illuminate\Support\Facades\Route;
 
@@ -17,6 +21,32 @@ Route::controller(CustomerVerificationController::class)->group(function () {
     Route::post('/verify-success/{customerCode}/pin', 'updatePin')->middleware('throttle:10,1')->name('verify.pin');
     Route::get('/verify-success/{customerCode}/pin', 'editPin')->name('verify.pin.edit');
     Route::put('/verify-success/{customerCode}/pin', 'replacePin')->middleware('throttle:10,1')->name('verify.pin.update');
+});
+
+// The loyalty dashboard: the outlets, which one is the pusat (its POS sets
+// the Stamp Card), their POS tokens, and the activity log. Admins:
+// php artisan loyalty:admin. Signing in is at /auth/admin/login.
+Route::prefix('auth/admin')->name('admin.')->middleware('guest')->controller(LoginController::class)->group(function () {
+    Route::get('/login', 'create')->name('login');
+    Route::post('/login', 'store')->middleware('throttle:5,1')->name('login.store');
+});
+
+Route::prefix('admin')->name('admin.')->group(function () {
+    Route::middleware('auth')->group(function () {
+        Route::get('/', fn () => redirect()->route('admin.outlets.index'))->name('home');
+        Route::post('/logout', [LoginController::class, 'destroy'])->name('logout');
+
+        Route::controller(OutletController::class)->group(function () {
+            Route::get('/outlets', 'index')->name('outlets.index');
+            Route::post('/outlets', 'store')->name('outlets.store');
+            Route::patch('/outlets/{outlet}', 'update')->whereNumber('outlet')->name('outlets.update');
+        });
+        Route::post('/outlets/{outlet}/token', [OutletTokenController::class, 'store'])
+            ->whereNumber('outlet')
+            ->name('outlets.token.store');
+
+        Route::get('/activity', [ActivityLogController::class, 'index'])->name('activity.index');
+    });
 });
 
 // Design preview of the stamp card with sample data. Local only.

@@ -6,7 +6,10 @@ use App\Enums\LoyaltyCardStatus;
 use App\Exceptions\InvalidWhatsAppNumberException;
 use App\Models\LoyaltyCard;
 use App\Models\LoyaltyCustomer;
+use App\Models\LoyaltyOutlet;
+use App\Services\Loyalty\ActivityLog;
 use App\Services\Loyalty\LoyaltyRegistrationService;
+use App\Services\Loyalty\StampCardProgram;
 use App\Support\WhatsAppNumber;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -17,18 +20,27 @@ use Illuminate\Support\Facades\DB;
  * Demo/test: fills a number's card up to N stamps without POS orders, e.g.
  * "loyalty:give-stamps 1234567890 5". The stamps are dated one per day
  * before today (stamped_at and created_at alike), so today's stamp is still
- * open. Safe to run again: a number
+ * open. They come from the HQ outlet (or --outlet). Safe to run again: a number
  * whose open card already has N stamps (or a full one) is left as it is.
  * --unredeemed first removes the rewards already handed over on that card,
  * so a demo number can show its reward again.
  */
-#[Signature('loyalty:give-stamps {phone : Nomor HP pelanggan} {stamps : Jumlah stamp di kartunya} {--name= : Nama pelanggan (hanya untuk nomor baru)} {--unredeemed : Hadiah yang sudah ditukar di kartu itu dibuat belum ditukar}')]
+#[Signature('loyalty:give-stamps {phone : Nomor HP pelanggan} {stamps : Jumlah stamp di kartunya} {--name= : Nama pelanggan (hanya untuk nomor baru)} {--unredeemed : Hadiah yang sudah ditukar di kartu itu dibuat belum ditukar} {--outlet= : Kode outlet pemberi stamp (default: outlet pusat)}')]
 #[Description('Isi kartu stamp satu nomor sampai jumlah stamp tertentu (demo/tes)')]
 class GiveLoyaltyStamps extends Command
 {
     public function handle(LoyaltyRegistrationService $registration): int
     {
-        $slots = (int) config('loyalty.stamps_per_card');
+        $outlet = $this->option('outlet')
+            ? LoyaltyOutlet::query()->where('code', $this->option('outlet'))->first()
+            : LoyaltyOutlet::hq();
+        if ($outlet === null) {
+            $this->error('Outlet tidak ditemukan. Buat dulu dengan php artisan loyalty:outlet.');
+
+            return self::FAILURE;
+        }
+
+        $slots = StampCardProgram::stampsPerCard();
         $target = filter_var($this->argument('stamps'), FILTER_VALIDATE_INT);
 
         if ($target === false || $target < 1 || $target > $slots) {
@@ -52,6 +64,7 @@ class GiveLoyaltyStamps extends Command
         }
 
         if ($this->option('unredeemed') && ($freed = $this->unredeem($phone)) > 0) {
+            ActivityLog::record('redemptions.undone', "{$freed} hadiah nomor {$phone} dibuat belum ditukar");
             $this->info("{$phone}: {$freed} hadiah dibuat belum ditukar.");
         }
 
@@ -62,9 +75,15 @@ class GiveLoyaltyStamps extends Command
         }
 
         $card = $registration->registerOrRetrieve($phone, $this->option('name'))->card;
-        $added = DB::transaction(fn () => $this->fill($card->id, $target));
+        $added = DB::transaction(fn () => $this->fill($card->id, $target, $outlet));
 
         $card->refresh();
+        if ($added > 0) {
+            ActivityLog::record(
+                'stamps.given',
+                "Kartu {$card->card_number} ({$phone}) diberi {$added} stamp, sekarang {$card->total_stamps} stamp",
+            );
+        }
         $this->info("{$phone}: kartu {$card->card_number} sekarang {$card->total_stamps} stamp (+{$added}).");
 
         return self::SUCCESS;
@@ -112,7 +131,7 @@ class GiveLoyaltyStamps extends Command
         });
     }
 
-    private function fill(int $cardId, int $target): int
+    private function fill(int $cardId, int $target, LoyaltyOutlet $outlet): int
     {
         $card = LoyaltyCard::query()->lockForUpdate()->findOrFail($cardId);
         $added = 0;
@@ -123,6 +142,7 @@ class GiveLoyaltyStamps extends Command
             $stampedAt = now()->subDays($target - $number + 1)->setTime(12, 0);
 
             $stamp = $card->stamps()->forceCreate([
+                'loyalty_outlet_id' => $outlet->id,
                 'stamp_number' => $number,
                 'stamped_at' => $stampedAt,
                 'created_at' => $stampedAt,
@@ -131,12 +151,12 @@ class GiveLoyaltyStamps extends Command
             $added++;
 
             if ($number === 1) {
-                $card->expires_at = LoyaltyCard::expiryAfterFirstStamp($stamp->created_at);
+                $card->startRules($stamp->created_at);
             }
         }
 
         $card->total_stamps = max($card->total_stamps, $target);
-        if ($card->total_stamps >= (int) config('loyalty.stamps_per_card')) {
+        if ($card->isFull()) {
             $card->status = LoyaltyCardStatus::Completed;
         }
         $card->save();

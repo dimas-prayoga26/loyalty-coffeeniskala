@@ -4,12 +4,14 @@ namespace Database\Seeders;
 
 use App\Models\LoyaltyCard;
 use App\Models\LoyaltyCustomer;
+use App\Models\LoyaltyOutlet;
 use App\Models\LoyaltyRedemption;
 use App\Models\LoyaltyStamp;
 use App\Services\Loyalty\LoyaltyRegistrationService;
 use App\Support\WhatsAppNumber;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 
 /**
  * Local demo of a card that ran out, to see it on /verify:
@@ -21,8 +23,8 @@ use Illuminate\Support\Facades\DB;
  * long over: it is Expired, its free Roti Kukus (stamp 5) never claimed and
  * now forfeited. The next order would be stamp 1 of a new card.
  *
- * Writes only this number's loyalty_* rows. Running it again builds the
- * demo card afresh (same customer code).
+ * Writes only this number's loyalty_* rows, its stamps from the HQ outlet.
+ * Running it again builds the demo card afresh (same customer code).
  */
 class ExpiredLoyaltyCardSeeder extends Seeder
 {
@@ -43,8 +45,9 @@ class ExpiredLoyaltyCardSeeder extends Seeder
         }
 
         $phone = WhatsAppNumber::normalize(self::PHONE);
+        $outlet = LoyaltyOutlet::hq() ?? throw new RuntimeException('Belum ada outlet pusat: buat dulu dengan php artisan loyalty:outlet.');
 
-        DB::transaction(function () use ($registration, $phone): void {
+        DB::transaction(function () use ($registration, $phone, $outlet): void {
             $this->clearCards($phone);
 
             $result = $registration->registerOrRetrieve($phone, self::NAME);
@@ -60,6 +63,7 @@ class ExpiredLoyaltyCardSeeder extends Seeder
                 $stampedAt = $firstStampAt->copy()->addWeeks($number - 1);
 
                 $card->stamps()->forceCreate([
+                    'loyalty_outlet_id' => $outlet->id,
                     'stamp_number' => $number,
                     'stamped_at' => $stampedAt,
                     'created_at' => $stampedAt,
@@ -67,10 +71,9 @@ class ExpiredLoyaltyCardSeeder extends Seeder
                 ]);
             }
 
-            $card->forceFill([
-                'total_stamps' => self::STAMPS,
-                'expires_at' => LoyaltyCard::expiryAfterFirstStamp($firstStampAt),
-            ])->save();
+            $card->total_stamps = self::STAMPS;
+            $card->startRules($firstStampAt);
+            $card->save();
 
             // Closed as the hourly loyalty:expire-cards would.
             LoyaltyCard::expireOverdue($result->customer->id);

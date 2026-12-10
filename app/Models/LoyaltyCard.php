@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\LoyaltyCardStatus;
+use App\Services\Loyalty\StampCardProgram;
 use App\Support\MonthlySequence;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -21,6 +22,12 @@ use Illuminate\Support\Carbon;
  * the card becomes Expired (expireOverdue()): its stamps start again from 0
  * on a new card with the next stamp, which gets a validity of its own, and
  * rewards still on it can no longer be handed over.
+ *
+ * slots and reward_slots ([{id, stamps}, ...]) are the program's rules the
+ * card started with (startRules(), at its first stamp); NULL before that,
+ * when it follows today's rules (StampCardProgram::slotsOf/rewardsOf).
+ * last_blocked_at: when its last reward went out; orders placed up to then
+ * no longer earn a stamp on it (LoyaltyStampService).
  */
 #[Fillable(['loyalty_customer_id', 'card_number', 'total_stamps', 'status'])]
 #[Hidden(['active_flag'])]
@@ -35,8 +42,11 @@ class LoyaltyCard extends Model
     {
         return [
             'total_stamps' => 'integer',
+            'slots' => 'integer',
+            'reward_slots' => 'array',
             'status' => LoyaltyCardStatus::class,
             'expires_at' => 'datetime',
+            'last_blocked_at' => 'datetime',
         ];
     }
 
@@ -59,8 +69,30 @@ class LoyaltyCard extends Model
     public static function expiryAfterFirstStamp(CarbonInterface $firstStampIssuedAt): Carbon
     {
         return Carbon::instance($firstStampIssuedAt)
-            ->addMonthsNoOverflow((int) config('loyalty.card_valid_months'))
+            ->addMonthsNoOverflow(StampCardProgram::cardValidMonths())
             ->endOfDay();
+    }
+
+    /**
+     * Its first stamp was just issued: from now the card keeps today's
+     * rules (slots, the stamp each reward is on) and is valid
+     * card_valid_months from that moment. Saved by the caller.
+     */
+    public function startRules(CarbonInterface $firstStampIssuedAt): void
+    {
+        $rules = StampCardProgram::rulesForNewCard();
+
+        $this->slots = $rules['slots'];
+        $this->reward_slots = $rules['reward_slots'];
+        $this->expires_at = self::expiryAfterFirstStamp($firstStampIssuedAt);
+    }
+
+    /**
+     * Every slot stamped.
+     */
+    public function isFull(): bool
+    {
+        return $this->total_stamps >= StampCardProgram::slotsOf($this);
     }
 
     /**

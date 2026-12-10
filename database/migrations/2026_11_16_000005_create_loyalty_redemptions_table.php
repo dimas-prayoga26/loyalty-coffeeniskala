@@ -19,12 +19,10 @@ return new class extends Migration
             $table->foreignId('reward_id')
                 ->constrained('loyalty_rewards')
                 ->restrictOnDelete();
-            // POS users.id is INT UNSIGNED.
+            // The POS's users.id (INT UNSIGNED), without a foreign key.
             $table->unsignedInteger('redeemed_by')->nullable();
             $table->dateTime('redeemed_at');
             $table->timestamps();
-
-            $table->foreign('redeemed_by')->references('id')->on('users')->nullOnDelete();
         });
     }
 

@@ -6,14 +6,24 @@ use App\Enums\LoyaltyCardStatus;
 use App\Models\LoyaltyCustomer;
 use Database\Seeders\ExpiredLoyaltyCardSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Tests\Concerns\CreatesLoyaltyOutlets;
 use Tests\TestCase;
 
 /**
- * The local demo of an expired card. Runs on pos_live_raw, rolled back.
+ * The local demo of an expired card, its stamps from the HQ outlet.
+ * Rolled back.
  */
 class ExpiredLoyaltyCardSeederTest extends TestCase
 {
+    use CreatesLoyaltyOutlets;
     use DatabaseTransactions;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->outlet();
+    }
 
     public function test_it_seeds_one_expired_card_with_nine_stamps_however_often_it_runs(): void
     {

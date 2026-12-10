@@ -200,9 +200,12 @@
     }
 
     /* Stamp grid -------------------------------------------------------- */
+    /* --stamp-columns: slots per row (the card's slots in even rows of up to
+       5); --stamp-track: a slot's width when a row has fewer than 5. */
     .stamp-grid {
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
+        grid-template-columns: repeat(var(--stamp-columns, 5), minmax(0, var(--stamp-track, 1fr)));
+        justify-content: center;
         gap: 0.375rem clamp(0.375rem, 2.5cqi, 0.875rem);
         margin-top: 1.25rem;
     }
@@ -491,12 +494,12 @@
     }
 
     /* Edge columns: keep the bubble inside the card. */
-    .stamp-slot:nth-child(5n + 1) .stamp-slot__tip {
+    .stamp-slot.is-row-start .stamp-slot__tip {
         --tip-x: 0;
         left: 0;
     }
 
-    .stamp-slot:nth-child(5n) .stamp-slot__tip {
+    .stamp-slot.is-row-end .stamp-slot__tip {
         --tip-x: 0;
         right: 0;
         left: auto;

@@ -2,17 +2,17 @@
 
 namespace App\Models;
 
-use App\Models\Pos\PosOrder;
-use App\Models\Pos\PosUser;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * order_id is unique (one stamp per POS order) and becomes NULL if the POS
- * deletes the order; order_code keeps the trace.
+ * One stamp, for one order of one outlet's POS: order_id is that outlet's
+ * orders.id, unique per outlet (loyalty_outlet_id, order_id). order_code,
+ * created_by (the POS users.id) and cashier_name are as the POS sent them;
+ * the POS tables are in the outlet's own database.
  */
-#[Fillable(['loyalty_card_id', 'order_id', 'order_code', 'stamp_number', 'created_by', 'stamped_at'])]
+#[Fillable(['loyalty_card_id', 'loyalty_outlet_id', 'order_id', 'order_code', 'stamp_number', 'created_by', 'cashier_name', 'stamped_at'])]
 class LoyaltyStamp extends Model
 {
     protected function casts(): array
@@ -32,18 +32,10 @@ class LoyaltyStamp extends Model
     }
 
     /**
-     * @return BelongsTo<PosOrder, $this>
+     * @return BelongsTo<LoyaltyOutlet, $this>
      */
-    public function order(): BelongsTo
+    public function outlet(): BelongsTo
     {
-        return $this->belongsTo(PosOrder::class, 'order_id');
-    }
-
-    /**
-     * @return BelongsTo<PosUser, $this>
-     */
-    public function createdBy(): BelongsTo
-    {
-        return $this->belongsTo(PosUser::class, 'created_by');
+        return $this->belongsTo(LoyaltyOutlet::class, 'loyalty_outlet_id');
     }
 }

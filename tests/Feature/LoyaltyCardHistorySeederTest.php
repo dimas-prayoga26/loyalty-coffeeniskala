@@ -9,11 +9,20 @@ use App\Services\Loyalty\LoyaltyRegistrationService;
 use Database\Seeders\LoyaltyCardHistorySeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use RuntimeException;
+use Tests\Concerns\CreatesLoyaltyOutlets;
 use Tests\TestCase;
 
 class LoyaltyCardHistorySeederTest extends TestCase
 {
+    use CreatesLoyaltyOutlets;
     use DatabaseTransactions;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->outlet();
+    }
 
     public function test_existing_customer_keeps_their_current_card_and_can_view_both_past_cards_after_seeding_twice(): void
     {
@@ -22,7 +31,7 @@ class LoyaltyCardHistorySeederTest extends TestCase
         $customer = $member->customer;
         $customer->changePin('1379');
         $active = $member->card;
-        $stamp = $active->stamps()->create(['stamp_number' => 1, 'stamped_at' => now()->subDay()]);
+        $stamp = $active->stamps()->create(['loyalty_outlet_id' => $this->outlet()->id, 'stamp_number' => 1, 'stamped_at' => now()->subDay()]);
         $active->update(['total_stamps' => 1]);
         $seeder = app(LoyaltyCardHistorySeeder::class);
         $seeder->run($phone);

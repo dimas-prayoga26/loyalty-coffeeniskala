@@ -7,8 +7,8 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * The POS menu (Kategori Promo, Promo loyalty) Tukar gives for a reward,
- * set in Pengaturan → Program Promo. A deleted menu leaves the reward
- * without one (SET NULL) until another is picked.
+ * set in Pengaturan → Program Promo. No foreign key: menu_items is in
+ * the POS's own database.
  */
 return new class extends Migration
 {
@@ -16,7 +16,6 @@ return new class extends Migration
     {
         Schema::table('loyalty_rewards', function (Blueprint $table) {
             $table->unsignedInteger('promo_menu_item_id')->nullable()->after('short_name');
-            $table->foreign('promo_menu_item_id')->references('id')->on('menu_items')->nullOnDelete();
         });
 
         // Menus the POS marked for a reward's stamp before (menu_items.
@@ -34,7 +33,6 @@ return new class extends Migration
     public function down(): void
     {
         Schema::table('loyalty_rewards', function (Blueprint $table) {
-            $table->dropForeign(['promo_menu_item_id']);
             $table->dropColumn('promo_menu_item_id');
         });
     }

@@ -18,11 +18,15 @@
         :redeemed-at="[5 => $date]"     (optional: when each of those was handed over)
         :expires-at="$card->expires_at" (optional: last day the card is valid)
         :fresh-stamp="true"             (the newest sticker is placed last, slower)
-        :rewards="[...]"                (optional, defaults to the program's rewards: Pengaturan → Program Promo)
+        :rewards="[...]"                (optional, defaults to the program's rewards: Program Promo;
+                                         each {id?, stamps, label, short, kind?, active}, stamps = its slot on this card)
+        :valid-months="3"               (optional, defaults to the program's card validity)
     />
 
-    Slot images come from config('loyalty.stamp_images'), in slot order; the
-    printed sunburst and reward pictures from public/images/card.
+    Slot images come from config('loyalty.stamp_images'): a slot shows the
+    photos of the kind of the reward it leads to (bun, drink), the whole
+    list for other; the printed sunburst and reward pictures from
+    public/images/card. Rows of up to 5 slots, evened out (8 slots: 4 + 4).
     Tapping a slot shows its details (resources/js/stamp-card.js).
 
     A card with a reward ready to claim has two sides: the voucher with the
@@ -42,6 +46,7 @@
     'expiresAt' => null,
     'freshStamp' => false,
     'rewards' => null,
+    'validMonths' => null,
 ])
 
 @use('App\Enums\LoyaltyCardStatus')
@@ -89,19 +94,43 @@
     // Fixed per-slot tilt: varied like stickers put on by hand, identical on every render.
     $tilts = [-7, 4, -3, 6, -5, 3, -6, 5, -2, 7];
 
+    // Rows of up to 5, as even as they go: 10 = 5 + 5, 8 = 4 + 4, 12 = 4 x 3.
+    // A card of fewer than 5 keeps the size of a 5-wide slot, centred.
+    $gridColumns = (int) ceil($slots / (int) ceil($slots / 5));
+
+    // What a reward is: its kind, or (a reward given without one) its name.
+    $rewardKind = function (array $reward): string {
+        if (isset($reward['kind'])) {
+            return $reward['kind'] instanceof \App\Enums\LoyaltyRewardKind ? $reward['kind']->value : (string) $reward['kind'];
+        }
+        $name = \Illuminate\Support\Str::lower($reward['label'].' '.($reward['short'] ?? ''));
+
+        return match (true) {
+            \Illuminate\Support\Str::contains($name, ['minum', 'kopi', 'coffee', 'latte', 'drink']) => 'drink',
+            \Illuminate\Support\Str::contains($name, ['roti', 'kue', 'bread', 'bun']) => 'bun',
+            default => 'other',
+        };
+    };
+
     // What is printed on a spot (public/images/card): a sunburst, or on a
     // reward's spot its picture, a cup for a drink and a roti kukus for
     // food. A reward that is neither keeps the sunburst, with its name on it.
     $picture = fn (string $name) => asset('images/card/'.$name.'.svg');
-    $rewardPicture = function (array $reward): ?string {
-        $name = \Illuminate\Support\Str::lower($reward['label'].' '.$reward['short']);
+    $rewardPicture = fn (array $reward): ?string => \App\Enums\LoyaltyRewardKind::tryFrom($rewardKind($reward))?->cardPicture();
 
-        return match (true) {
-            \Illuminate\Support\Str::contains($name, ['minum', 'kopi', 'coffee', 'latte', 'drink']) => 'minuman',
-            \Illuminate\Support\Str::contains($name, ['roti', 'kue', 'bread', 'bun']) => 'roti-kukus',
-            default => null,
-        };
-    };
+    // The photo stuck on each slot: the photos of the kind of the reward the
+    // slot leads to, starting again after each reward; the whole list, in
+    // slot order, for a reward of another kind and after the last reward.
+    $slotImages = [];
+    $runStart = 0;
+    for ($slot = 1; $slot <= $slots; $slot++) {
+        $leadsTo = $rewards->first(fn (array $reward) => $reward['stamps'] >= $slot);
+        $ofKind = $leadsTo ? array_values(array_filter($images, fn (array $image) => ($image['kind'] ?? null) === $rewardKind($leadsTo))) : [];
+        $slotImages[$slot] = $ofKind !== [] ? $ofKind[($slot - 1 - $runStart) % count($ofKind)] : $images[($slot - 1) % count($images)];
+        if ($leadsTo !== null && $leadsTo['stamps'] === $slot) {
+            $runStart = $slot;
+        }
+    }
 
     // As printed in "Kumpulkan": Roti Kukus gratis -> Roti Kukus GRATIS.
     $rewardTitle = fn (array $reward) => preg_replace('/\bgratis\b/iu', 'GRATIS', $reward['label']);
@@ -117,7 +146,7 @@
     // any stamp, the printed rule. Not on a card whose rewards were all taken.
     $validUntil = filled($expiresAt) && $status !== LoyaltyCardStatus::Redeemed ? $formatDate($expiresAt) : null;
     $validityRule = $validUntil === null && $collected === 0 && $status === LoyaltyCardStatus::Active
-        ? 'Berlaku '.config('loyalty.card_valid_months').' bulan sejak stamp pertama'
+        ? 'Berlaku '.($validMonths ?? \App\Services\Loyalty\StampCardProgram::cardValidMonths()).' bulan sejak stamp pertama'
         : null;
 
     // One voucher per ready reward, unique on the page: voucher-26110001-5;
@@ -171,13 +200,17 @@
                     </p>
                 </header>
 
-                <ol class="stamp-grid" aria-label="{{ $collected }} dari {{ $slots }} stamp terkumpul">
+                <ol
+                    class="stamp-grid"
+                    style="--stamp-columns: {{ $gridColumns }}{{ $slots < 5 ? '; --stamp-track: 18%' : '' }}"
+                    aria-label="{{ $collected }} dari {{ $slots }} stamp terkumpul"
+                >
                     @for ($i = 0; $i < $slots; $i++)
                         @php
                             $filled = $i < $collected;
                             $reward = $rewards->get($i + 1);
                             $printed = $reward ? $rewardPicture($reward) : null;
-                            $image = $images[$i % count($images)];
+                            $image = $slotImages[$i + 1];
                             $date = $filled && $stamps[$i] !== null ? $formatDate($stamps[$i]) : null;
                             $day = $date?->translatedFormat('j F Y');
 
@@ -196,6 +229,8 @@
                                 'is-reward' => $reward,
                                 'is-claimed' => $reward && $reward['state'] === 'redeemed',
                                 'is-fresh' => $freshStamp && $filled && $i === $collected - 1,
+                                'is-row-start' => $i % $gridColumns === 0,
+                                'is-row-end' => $i % $gridColumns === $gridColumns - 1,
                             ])
                             style="--tilt: {{ $tilts[$i % count($tilts)] }}deg; --i: {{ $i }}"
                         >
@@ -205,7 +240,7 @@
                                         <span
                                             @class([
                                                 'stamp-slot__print',
-                                                'stamp-slot__print--steam' => $filled && $i === 4 && $printed === 'roti-kukus',
+                                                'stamp-slot__print--steam' => $filled && $printed === 'roti-kukus',
                                             ])
                                             style="--picture: url('{{ $picture($printed ?? 'sunburst') }}')"
                                         ></span>

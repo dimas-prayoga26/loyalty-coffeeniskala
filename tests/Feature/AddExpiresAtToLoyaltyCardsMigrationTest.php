@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\LoyaltyCard;
 use App\Services\Loyalty\LoyaltyRegistrationService;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Tests\Concerns\CreatesLoyaltyOutlets;
 use Tests\TestCase;
 
 /**
@@ -14,6 +15,7 @@ use Tests\TestCase;
  */
 class AddExpiresAtToLoyaltyCardsMigrationTest extends TestCase
 {
+    use CreatesLoyaltyOutlets;
     use DatabaseTransactions;
 
     public function test_cards_with_stamps_get_three_months_from_their_first_stamps_issue(): void
@@ -49,7 +51,7 @@ class AddExpiresAtToLoyaltyCardsMigrationTest extends TestCase
 
         foreach ($issuedAt as $i => $at) {
             $this->travelTo($at);
-            $card->stamps()->create(['stamp_number' => $i + 1, 'stamped_at' => now()->subMonth()]);
+            $card->stamps()->create(['loyalty_outlet_id' => $this->outlet()->id, 'stamp_number' => $i + 1, 'stamped_at' => now()->subMonth()]);
         }
         $this->travelBack();
         $card->update(['total_stamps' => count($issuedAt)]);

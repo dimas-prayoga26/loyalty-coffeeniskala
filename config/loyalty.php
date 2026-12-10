@@ -7,8 +7,10 @@ return [
     | Stamps Per Card
     |--------------------------------------------------------------------------
     |
-    | Number of slots shown on a card. For now this is display only; the
-    | stamp rules (still to be specified) must use the same number.
+    | The starting rules of the stamp card. The rules in use are the
+    | program's (loyalty_programs: stamps_per_card, min_order_total,
+    | max_stamps_per_day, card_valid_months), set by the HQ outlet's POS in
+    | Program Promo; these values only fill it when it is first created.
     |
     */
 
@@ -16,7 +18,7 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Card Validity
+    | Card Validity (starting value, see Stamps Per Card)
     |--------------------------------------------------------------------------
     |
     | A card is valid for this many months from when its first stamp is
@@ -30,20 +32,29 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | POS API
+    | POS API and Outlets
     |--------------------------------------------------------------------------
     |
-    | pos-backend calls /api/pos/* with "Authorization: Bearer <token>". The
-    | same value goes in pos-backend's LOYALTY_API_TOKEN. Empty: the API
-    | answers 503 to everyone.
+    | Every outlet's pos-backend calls /api/pos/* with "Authorization: Bearer
+    | <token>", its own token (loyalty_outlets; php artisan loyalty:outlet).
+    | No outlet at all: the API answers 503 to everyone.
+    |
+    | Loyalty data from before outlets goes to a first outlet, HQ, named
+    | default_outlet, whose token is pos_api_token: the token the one POS
+    | there was already sends. Only read by that migration.
     |
     */
 
     'pos_api_token' => env('LOYALTY_POS_API_TOKEN', ''),
 
+    'default_outlet' => [
+        'code' => env('LOYALTY_DEFAULT_OUTLET_CODE', 'PUSAT'),
+        'name' => env('LOYALTY_DEFAULT_OUTLET_NAME', 'Outlet Pusat'),
+    ],
+
     /*
     |--------------------------------------------------------------------------
-    | Stamp Rules (sementara)
+    | Stamp Rules (minimum and daily limit: starting values)
     |--------------------------------------------------------------------------
     |
     | A POS order earns one stamp when it has a customer phone, its type is
@@ -51,7 +62,8 @@ return [
     | total_with_tax (what the customer pays) is at least the minimum.
     | Bundling (menus of a Kategori Promo, categories.is_bundle) earns no
     | stamp: its share of the total is left out, and an order of bundling
-    | only gets none.
+    | only gets none. The POS sends these figures with the order (POST
+    | /api/pos/stamps): the loyalty app does not read the POS database.
     |
     */
 
@@ -63,10 +75,6 @@ return [
     // order's date (Asia/Jakarta): a second order the same day earns none.
     // 0: no limit.
     'max_stamps_per_day' => (int) env('LOYALTY_MAX_STAMPS_PER_DAY', 1),
-
-    // loyalty:sync-stamps looks this many days back for orders that never
-    // got their stamp (the loyalty app was down when the POS called).
-    'sync_days' => (int) env('LOYALTY_SYNC_DAYS', 2),
 
     // Demo/test numbers accepted although they are not a real mobile number
     // (e.g. 0987654321), comma separated. Leave empty in production.
@@ -80,18 +88,21 @@ return [
     | Rewards (starting list only)
     |--------------------------------------------------------------------------
     |
-    | The rewards live in loyalty_rewards and are managed from the POS
-    | (Pengaturan → Program Promo: add, switch on/off, rename); this list only
-    | fills that table once, on the first migrate. Each reward is redeemed on
-    | its own: the free roti kukus at stamp 5 does not reset the card.
+    | The rewards live in loyalty_rewards and are managed from the HQ POS
+    | (Program Promo: add, move to another stamp, switch on/off, rename,
+    | delete one never handed over); this list only fills that table once,
+    | on the first migrate. Each reward is redeemed on its own: the free roti
+    | kukus at stamp 5 does not reset the card.
     |
     | stamps: the stamp that unlocks it (its slot is marked on the card)
     | label:  full name, shown in the reward list
     | short:  one or two words, printed inside the reward slot
+    | kind:   bun, drink or other: the card's pictures (set from the name)
     |
-    | Claimed in the POS with the Kategori Promo menu marked for its stamp
-    | (a free promo whose roti kukus / coffee the cashier picks): redeemed when
-    | the order is saved, linked to the order and that promo menu.
+    | Claimed in the POS with the Kategori Promo menu each outlet links to
+    | the reward (loyalty_reward_menus: a free promo whose roti kukus /
+    | coffee the cashier picks): redeemed when the order is saved, linked to
+    | the order and that promo menu.
     |
     */
 
@@ -105,12 +116,14 @@ return [
     | Stamp Images
     |--------------------------------------------------------------------------
     |
-    | Product photos shown in the stamp slots of a card, in slot order: the
-    | first image goes in slot 1. A card with more slots than images repeats
-    | the list. Files are 400px square WebP in public/images/stamps.
-    |
-    | Slots 1-5 lead to the roti kukus (stamp 5), 6-10 to the drink (stamp
-    | 10), so each half shows its reward.
+    | Product photos shown in the stamp slots of a card. A slot shows the
+    | photos of the kind of the reward it leads to (the first reward on it or
+    | after it: a reward's kind is bun, drink or other), in list order, and
+    | the run starts again after each reward: with the roti kukus on stamp 5
+    | and the drink on 10, slots 1-5 show the 5 bun photos and 6-10 the 5
+    | drinks. A reward of kind other, or slots after the last reward, take
+    | the whole list in slot order. Files are 400px square WebP in
+    | public/images/stamps.
     |
     */
 

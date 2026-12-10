@@ -4,27 +4,32 @@ namespace Tests\Feature;
 
 use App\Enums\LoyaltyCardStatus;
 use App\Models\LoyaltyCard;
+use App\Models\LoyaltyOutlet;
+use App\Models\LoyaltyRedemption;
 use App\Models\LoyaltyStamp;
-use App\Models\Pos\PosUser;
 use App\Services\Loyalty\RewardVoucher;
 use App\Services\Loyalty\StampCardProgram;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
+use Tests\Concerns\CallsPosApi;
+use Tests\Concerns\CreatesLoyaltyOutlets;
 use Tests\TestCase;
 
 /**
- * /api/pos/*, as pos-backend calls it. Runs on pos_live_raw: the POS
- * orders these tests need are inserted inside the test transaction and
- * rolled back with everything else. 0800 numbers are never a customer's.
+ * /api/pos/*, as an outlet's pos-backend calls it: with its own token, and
+ * with the order it saved (the loyalty app has no access to the POS
+ * database: CallsPosApi). Everything is rolled back. 0800 numbers are
+ * never a customer's.
  */
 class PosLoyaltyApiTest extends TestCase
 {
+    use CallsPosApi;
+    use CreatesLoyaltyOutlets;
     use DatabaseTransactions;
 
     private const TOKEN = 'test-pos-token';
 
-    private int $orderSequence = 0;
+    private const OTHER_TOKEN = 'test-pos-token-vokasi';
 
     private int $orderDay = 0;
 
@@ -32,21 +37,26 @@ class PosLoyaltyApiTest extends TestCase
     {
         parent::setUp();
 
-        config([
-            'loyalty.pos_api_token' => self::TOKEN,
-            'loyalty.stamps_per_card' => 10,
-            'loyalty.stamp_min_order_total' => 100000,
-            'loyalty.max_stamps_per_day' => 1,
+        $this->outlet('KEMANG', hq: true, token: self::TOKEN);
+        StampCardProgram::updateRules([
+            'stamps_per_card' => 10,
+            'min_order_total' => 100000,
+            'max_stamps_per_day' => 1,
+            'card_valid_months' => 3,
         ]);
     }
 
-    public function test_the_api_needs_the_shared_token(): void
+    public function test_the_api_needs_an_active_outlets_token(): void
     {
         $this->getJson('/api/pos/customers/080000000201')->assertUnauthorized();
         $this->withToken('wrong')->getJson('/api/pos/customers/080000000201')->assertUnauthorized();
 
-        config(['loyalty.pos_api_token' => '']);
-        $this->withToken('')->getJson('/api/pos/customers/080000000201')->assertServiceUnavailable();
+        $this->outlet('VOKASI', token: self::OTHER_TOKEN)->update(['is_active' => false]);
+        $this->withToken(self::OTHER_TOKEN)->getJson('/api/pos/customers/080000000201')->assertUnauthorized();
+
+        // No outlet can call at all: not set up yet.
+        LoyaltyOutlet::query()->update(['is_active' => false]);
+        $this->withToken(self::TOKEN)->getJson('/api/pos/customers/080000000201')->assertServiceUnavailable();
     }
 
     public function test_an_unknown_number_is_reported_without_registering_it(): void
@@ -72,10 +82,9 @@ class PosLoyaltyApiTest extends TestCase
 
     public function test_the_first_order_of_a_number_registers_it_and_gives_stamp_one(): void
     {
-        $cashier = PosUser::query()->firstOrFail();
         $orderId = $this->posOrder(['customer_phone' => '0800-0000-0202', 'customer_name' => 'Sinta']);
 
-        $this->api('post', '/api/pos/stamps', ['order_id' => $orderId, 'cashier_id' => $cashier->id])
+        $this->api('post', '/api/pos/stamps', ['order_id' => $orderId, 'cashier_id' => 7, 'cashier_name' => 'fuad'])
             ->assertCreated()
             ->assertJson([
                 'stamped' => true,
@@ -89,7 +98,10 @@ class PosLoyaltyApiTest extends TestCase
             ]);
 
         $stamp = LoyaltyStamp::query()->where('order_id', $orderId)->sole();
-        $this->assertSame($cashier->id, $stamp->created_by);
+        $this->assertSame(7, $stamp->created_by);
+        $this->assertSame('fuad', $stamp->cashier_name);
+        $this->assertSame($this->orders[$orderId]['order_code'], $stamp->order_code);
+        $this->assertTrue($stamp->outlet->is($this->outlet('KEMANG')));
 
         $this->api('get', '/api/pos/customers/080000000202')
             ->assertOk()
@@ -132,9 +144,10 @@ class PosLoyaltyApiTest extends TestCase
                 ->assertJson(['reason' => $reason]);
         }
 
+        // Without the order's facts there is nothing to judge.
         $this->api('post', '/api/pos/stamps', ['order_id' => 999999999])
-            ->assertNotFound()
-            ->assertJson(['reason' => 'order_not_found']);
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['order_type', 'order_date', 'total_with_tax']);
 
         $this->assertDatabaseMissing('loyalty_customers', ['phone_number' => '6280000000205']);
     }
@@ -165,10 +178,6 @@ class PosLoyaltyApiTest extends TestCase
         $this->orderLine($belowWithoutBundle, 'Paket Uji', 50000, bundle: true);
         $this->orderLine($belowWithoutBundle, 'Kopi Uji', 90000);
 
-        $this->artisan('loyalty:sync-stamps')->assertSuccessful();
-        $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $bundleOnly]);
-        $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $belowWithoutBundle]);
-
         // Tax follows the lines: 122.100 x 91.000 / 111.000 = 100.100.
         $enough = $this->posOrder(['customer_phone' => $phone, 'total' => 111000, 'tax' => 11100, 'total_with_tax' => 122100]);
         $this->orderLine($enough, 'Paket Uji', 20000, bundle: true);
@@ -184,6 +193,9 @@ class PosLoyaltyApiTest extends TestCase
                 'reason' => 'below_minimum',
                 'message' => 'Total order di luar bundling di bawah minimal stamp (Rp 100.000).',
             ]);
+
+        $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $bundleOnly]);
+        $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $belowWithoutBundle]);
 
         $this->api('post', '/api/pos/stamps', ['order_id' => $enough])
             ->assertCreated()
@@ -226,7 +238,7 @@ class PosLoyaltyApiTest extends TestCase
             'order_id' => $this->posOrder(['customer_phone' => $phone, 'order_date' => now()]),
         ])->assertCreated()->assertJson(['stamp_number' => 2]);
 
-        config(['loyalty.max_stamps_per_day' => 0]);
+        StampCardProgram::updateRules(['max_stamps_per_day' => 0]);
         $this->api('post', '/api/pos/stamps', [
             'order_id' => $this->posOrder(['customer_phone' => $phone, 'order_date' => now()]),
         ])->assertCreated()->assertJson(['stamp_number' => 3, 'daily_limit_reached' => false]);
@@ -234,7 +246,7 @@ class PosLoyaltyApiTest extends TestCase
 
     public function test_full_card_forfeits_purchases_until_all_rewards_are_redeemed(): void
     {
-        config(['loyalty.stamp_min_order_total' => 25000]);
+        StampCardProgram::updateRules(['min_order_total' => 25000]);
         $this->travelTo('2024-11-25 10:00:00');
         $phone = '080000000206';
         $this->stampOrders($phone, 10);
@@ -253,7 +265,12 @@ class PosLoyaltyApiTest extends TestCase
                 'next_reward' => null,
             ]);
 
-        $purchase = fn () => $this->posOrder(['customer_phone' => $phone, 'total' => 25000, 'total_with_tax' => 25000]);
+        // A purchase a minute after whatever came before it, as at the till.
+        $purchase = function () use ($phone) {
+            $this->travel(1)->minutes();
+
+            return $this->posOrder(['customer_phone' => $phone, 'total' => 25000, 'total_with_tax' => 25000]);
+        };
         $stamp = fn (int $id) => $this->api('post', '/api/pos/stamps', ['order_id' => $id]);
         $blocked = $purchase();
         $stamp($blocked)->assertUnprocessable()->assertJsonPath('reason', 'card_full');
@@ -263,6 +280,7 @@ class PosLoyaltyApiTest extends TestCase
         $this->api('post', '/api/pos/redemptions', ['phone' => $phone, 'reward_stamps' => 5])->assertCreated();
         $stamp($purchase())->assertUnprocessable()->assertJsonPath('reason', 'card_full');
         $delayed = $purchase();
+        $this->travel(1)->minutes();
         $this->api('post', '/api/pos/redemptions', ['phone' => $phone, 'reward_stamps' => 10])->assertCreated();
         foreach ([$blocked, $delayed] as $id) {
             $stamp($id)->assertUnprocessable()->assertJsonPath('reason', 'card_full');
@@ -324,13 +342,13 @@ class PosLoyaltyApiTest extends TestCase
     public function test_a_reward_is_redeemed_once_and_only_when_ready(): void
     {
         $phone = '080000000207';
-        $cashier = PosUser::query()->firstOrFail();
         $this->stampOrders($phone, 4);
 
         $redeem = fn (int $stamps) => $this->api('post', '/api/pos/redemptions', [
             'phone' => $phone,
             'reward_stamps' => $stamps,
-            'cashier_id' => $cashier->id,
+            'cashier_id' => 7,
+            'cashier_name' => 'fuad',
         ]);
 
         $redeem(5)->assertUnprocessable()->assertJson(['reason' => 'reward_not_ready']);
@@ -344,7 +362,11 @@ class PosLoyaltyApiTest extends TestCase
                 'card' => ['stamps' => 5, 'status' => 'active'],
                 'ready_rewards' => [],
             ]);
-        $this->assertDatabaseHas('loyalty_redemptions', ['redeemed_by' => $cashier->id]);
+        $this->assertDatabaseHas('loyalty_redemptions', [
+            'redeemed_by' => 7,
+            'cashier_name' => 'fuad',
+            'loyalty_outlet_id' => $this->outlet('KEMANG')->id,
+        ]);
 
         $redeem(5)->assertUnprocessable()->assertJson(['reason' => 'reward_not_ready']);
         $redeem(7)->assertUnprocessable()->assertJson(['reason' => 'unknown_reward']);
@@ -404,7 +426,7 @@ class PosLoyaltyApiTest extends TestCase
         $this->api('post', '/api/pos/redemptions', [
             'phone' => $phone,
             'reward_stamps' => 5,
-            'cashier_id' => PosUser::query()->firstOrFail()->id,
+            'cashier_id' => 7,
         ])->assertUnprocessable()->assertJson(['reason' => 'reward_not_ready']);
     }
 
@@ -418,6 +440,7 @@ class PosLoyaltyApiTest extends TestCase
             'phone' => $phone,
             'reward_stamps' => 5,
             'order_id' => $order,
+            'order_code' => $this->orders[$order]['order_code'],
             'menu_item_id' => 50,
             'menu_name' => 'Loyalty Minuman Gratis (Americano)',
         ])
@@ -429,14 +452,12 @@ class PosLoyaltyApiTest extends TestCase
             ]]);
 
         $this->assertDatabaseHas('loyalty_redemptions', [
+            'loyalty_outlet_id' => $this->outlet('KEMANG')->id,
             'order_id' => $order,
+            'order_code' => $this->orders[$order]['order_code'],
             'menu_item_id' => 50,
             'menu_name' => 'Loyalty Minuman Gratis (Americano)',
         ]);
-
-        $this->api('post', '/api/pos/redemptions', ['phone' => $phone, 'reward_stamps' => 5, 'order_id' => 999999999])
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors('order_id');
     }
 
     public function test_redeeming_the_last_reward_of_a_full_card_closes_it(): void
@@ -555,35 +576,70 @@ class PosLoyaltyApiTest extends TestCase
             ->assertJson(['status' => 'program_inactive', 'ready' => false]);
     }
 
-    public function test_sync_command_stamps_orders_the_pos_could_not_deliver(): void
+    public function test_stamps_from_every_outlet_go_on_one_card_and_each_outlet_numbers_its_own_orders(): void
     {
-        $missed = $this->posOrder(['customer_phone' => '080000000210']);
-        $withoutPhone = $this->posOrder(['customer_phone' => null]);
+        $phone = '080000000227';
+        $this->outlet('VOKASI', token: self::OTHER_TOKEN);
+        $kemang = $this->posOrder(['customer_phone' => $phone, 'order_date' => now()->subDays(2)]);
 
-        $this->artisan('loyalty:sync-stamps')->assertSuccessful();
+        $this->api('post', '/api/pos/stamps', ['order_id' => $kemang])->assertCreated();
+        // Vokasi's order with the same number is an order of its own.
+        $this->apiAs(self::OTHER_TOKEN, 'post', '/api/pos/stamps', ['order_id' => $kemang, 'order_date' => now()->subDay()->toDateTimeString()])
+            ->assertCreated()
+            ->assertJson(['stamp_number' => 2, 'card' => ['stamps' => 2]]);
+        // Kemang sending its order again gives nothing twice.
+        $this->api('post', '/api/pos/stamps', ['order_id' => $kemang])
+            ->assertOk()
+            ->assertJson(['stamped' => false, 'stamp_number' => 1]);
 
-        $this->assertDatabaseHas('loyalty_stamps', ['order_id' => $missed, 'stamp_number' => 1]);
-        $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $withoutPhone]);
-
-        // A second run gives nothing twice.
-        $this->artisan('loyalty:sync-stamps')->assertSuccessful();
-        $this->assertSame(1, LoyaltyStamp::query()->where('order_id', $missed)->count());
+        $this->assertSame(
+            ['KEMANG', 'VOKASI'],
+            LoyaltyStamp::query()->where('order_id', $kemang)->with('outlet')->orderBy('stamp_number')->get()->pluck('outlet.code')->all(),
+        );
+        $this->apiAs(self::OTHER_TOKEN, 'get', "/api/pos/customers/{$phone}")->assertJson(['card' => ['stamps' => 2]]);
     }
 
-    public function test_sync_command_keeps_to_one_stamp_a_day(): void
+    public function test_one_stamp_a_day_counts_every_outlet(): void
     {
-        $first = $this->posOrder(['customer_phone' => '080000000214', 'order_date' => now()->startOfDay()->addHours(9)]);
-        $second = $this->posOrder(['customer_phone' => '080000000214', 'order_date' => now()->startOfDay()->addHours(16)]);
+        $phone = '080000000228';
+        $this->outlet('VOKASI', token: self::OTHER_TOKEN);
 
-        $this->artisan('loyalty:sync-stamps')->assertSuccessful();
+        $this->api('post', '/api/pos/stamps', [
+            'order_id' => $this->posOrder(['customer_phone' => $phone, 'order_date' => now()->startOfDay()->addHours(9)]),
+        ])->assertCreated();
 
-        $this->assertDatabaseHas('loyalty_stamps', ['order_id' => $first]);
-        $this->assertDatabaseMissing('loyalty_stamps', ['order_id' => $second]);
+        $this->apiAs(self::OTHER_TOKEN, 'post', '/api/pos/stamps', [
+            'order_id' => $this->posOrder(['customer_phone' => $phone, 'order_date' => now()->startOfDay()->addHours(15)]),
+        ])->assertUnprocessable()->assertJson(['reason' => 'daily_limit']);
+    }
+
+    public function test_a_reward_earned_at_one_outlet_is_handed_over_at_another_by_its_id(): void
+    {
+        $phone = '080000000229';
+        $this->outlet('VOKASI', token: self::OTHER_TOKEN);
+        $rewardId = $this->stampOrders($phone, 5)->json('ready_rewards.0.id');
+
+        $this->apiAs(self::OTHER_TOKEN, 'post', '/api/pos/redemptions', [
+            'phone' => $phone,
+            'reward_id' => $rewardId,
+            'cashier_name' => 'Rosyid',
+        ])
+            ->assertCreated()
+            ->assertJson(['redeemed' => ['reward_id' => $rewardId, 'reward' => 'Roti Kukus gratis', 'reward_stamps' => 5], 'ready_rewards' => []]);
+
+        $redemption = LoyaltyRedemption::query()->whereRelation('customer', 'phone_number', '6280000000229')->sole();
+        $this->assertSame('VOKASI', $redemption->outlet->code);
+        $this->assertSame('Rosyid', $redemption->cashier_name);
+        $this->api('get', "/api/pos/customers/{$phone}")->assertJson(['ready_rewards' => []]);
+
+        $this->api('post', '/api/pos/redemptions', ['phone' => $phone, 'reward_id' => 999999])
+            ->assertUnprocessable()
+            ->assertJson(['reason' => 'unknown_reward']);
     }
 
     private function api(string $method, string $uri, array $data = []): TestResponse
     {
-        return $this->withToken(self::TOKEN)->json($method, $uri, $data);
+        return $this->apiAs(self::TOKEN, $method, $uri, $data);
     }
 
     /**
@@ -616,45 +672,5 @@ class PosLoyaltyApiTest extends TestCase
         return $this->api('post', '/api/pos/stamps', [
             'order_id' => $this->posOrder(['customer_phone' => $phone, 'order_date' => $at]),
         ])->assertCreated();
-    }
-
-    /**
-     * A POS order, inserted only inside this test's rolled-back transaction.
-     */
-    private function posOrder(array $overrides = []): int
-    {
-        $this->orderSequence++;
-
-        return DB::table('orders')->insertGetId([
-            'order_code' => 'LOYALTY-TEST-'.uniqid().'-'.$this->orderSequence,
-            'customer_name' => 'Pelanggan Uji',
-            'customer_phone' => null,
-            'order_type' => 'Offline',
-            'order_status' => 'In Progress',
-            'order_date' => now(),
-            'total' => 100000,
-            'tax' => 0,
-            'total_with_tax' => 100000,
-            ...$overrides,
-        ]);
-    }
-
-    /**
-     * A line of a POS order: a menu of its own category, a Kategori Promo
-     * (bundling) one when $bundle.
-     */
-    private function orderLine(int $orderId, string $name, int $price, bool $bundle = false): void
-    {
-        $categoryId = DB::table('categories')->insertGetId(['name' => 'Uji '.uniqid('', true), 'is_bundle' => $bundle]);
-        $menuId = DB::table('menu_items')->insertGetId(['category_id' => $categoryId, 'name' => $name]);
-
-        DB::table('order_items')->insert([
-            'order_id' => $orderId,
-            'menu_item_id' => $menuId,
-            'name' => $name,
-            'quantity' => 1,
-            'price_per_quantity' => $price,
-            'price' => $price,
-        ]);
     }
 }

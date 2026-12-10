@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Services\Loyalty\RewardVoucher;
+use App\Services\Loyalty\StampCardProgram;
 use Illuminate\Testing\TestView;
 use Tests\TestCase;
 
@@ -223,7 +224,7 @@ class StampCardComponentTest extends TestCase
 
     public function test_a_card_without_stamps_says_how_long_it_will_be_valid(): void
     {
-        config(['loyalty.card_valid_months' => 3]);
+        StampCardProgram::updateRules(['card_valid_months' => 3]);
 
         $this->card([])
             ->assertSee('Berlaku 3 bulan sejak stamp pertama')

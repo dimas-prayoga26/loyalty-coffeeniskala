@@ -8,10 +8,9 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-// Stamps the POS couldn't deliver (needs "php artisan schedule:run" every
-// minute from cron in production; locally "php artisan schedule:work").
-Schedule::command('loyalty:sync-stamps')->everyFiveMinutes()->withoutOverlapping();
-
 // Cards past their validity become Expired (stamping, redeeming and the
-// card page also close them the moment they are used).
+// card page also close them the moment they are used). Needs "php artisan
+// schedule:run" every minute from cron in production; locally
+// "php artisan schedule:work". Stamps a POS couldn't deliver are sent again
+// by that POS (pos-backend), not fetched from here.
 Schedule::command('loyalty:expire-cards')->hourly();

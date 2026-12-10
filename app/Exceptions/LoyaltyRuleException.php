@@ -19,11 +19,6 @@ class LoyaltyRuleException extends RuntimeException
         parent::__construct($message);
     }
 
-    public static function orderNotFound(int $orderId): self
-    {
-        return new self('order_not_found', "Order #{$orderId} tidak ditemukan di POS.", 404);
-    }
-
     public static function orderWithoutPhone(): self
     {
         return new self('no_phone', 'Order ini tidak punya nomor HP pelanggan.');
@@ -84,6 +79,24 @@ class LoyaltyRuleException extends RuntimeException
     public static function rewardNotReady(string $label): self
     {
         return new self('reward_not_ready', "{$label} belum bisa ditukar.");
+    }
+
+    public static function unknownRewardId(int $rewardId): self
+    {
+        return new self('unknown_reward', "Hadiah #{$rewardId} tidak ada.");
+    }
+
+    /**
+     * An outlet other than HQ tried to change the stamp card's rules.
+     */
+    public static function notHq(): self
+    {
+        return new self('not_hq', 'Hanya outlet pusat yang bisa mengubah aturan Stamp Card.', 403);
+    }
+
+    public static function rewardInUse(string $label): self
+    {
+        return new self('reward_in_use', "{$label} sudah pernah ditukar, jadi tidak bisa dihapus. Matikan saja.");
     }
 
     public static function invalidVoucher(): self

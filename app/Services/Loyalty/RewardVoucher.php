@@ -4,11 +4,12 @@ namespace App\Services\Loyalty;
 
 use App\Enums\LoyaltyCardStatus;
 use App\Models\LoyaltyCard;
-use App\Models\LoyaltyRedemption;
+use App\Models\LoyaltyOutlet;
 
 /**
  * The QR on the back of a stamp card: one code per reward of a card,
- * "NSKV1.<card number>.<stamps>.<signature>", signed with the app key so a
+ * "NSKV1.<card number>.<stamps>.<signature>" (stamps: the stamp the reward
+ * is on for that card), signed with the app key so a
  * code can't be made up or changed to another card or reward. It stays the
  * same for as long as the card lives.
  *
@@ -74,11 +75,12 @@ final class RewardVoucher
      * The customer and reward behind a code, and whether the reward can be
      * handed over now (status 'ready'). A customer QR (stamps 0) has no
      * reward: status 'member', whatever the card's stamps. Null: not a
-     * voucher of an existing card and reward.
+     * voucher of an existing card and reward. promo_menu_item_id: the menu
+     * $outlet's POS gives for the reward.
      *
-     * @return array{status: string, ready: bool, message: string|null, customer: array{code: string, name: string|null, phone: string}, card_number: string, reward: array{stamps: int, label: string, promo_menu_item_id: int|null}|null}|null
+     * @return array{status: string, ready: bool, message: string|null, customer: array{code: string, name: string|null, phone: string}, card_number: string, reward: array{id: int, stamps: int, label: string, promo_menu_item_id: int|null}|null}|null
      */
-    public static function resolve(string $code): ?array
+    public static function resolve(string $code, ?LoyaltyOutlet $outlet = null): ?array
     {
         $voucher = self::parse($code);
         if ($voucher === null) {
@@ -86,7 +88,7 @@ final class RewardVoucher
         }
 
         $card = LoyaltyCard::query()
-            ->with(['customer', 'redemptions.reward'])
+            ->with(['customer', 'redemptions'])
             ->where('card_number', $voucher['card_number'])
             ->first();
         if ($card === null || $card->customer === null) {
@@ -109,7 +111,8 @@ final class RewardVoucher
             ];
         }
 
-        $reward = StampCardProgram::rewards(all: true)->firstWhere('stamps', $voucher['stamps']);
+        $reward = StampCardProgram::rewardsOf($card, StampCardProgram::rewards($outlet, all: true))
+            ->firstWhere('stamps', $voucher['stamps']);
         if ($reward === null) {
             return null;
         }
@@ -128,6 +131,7 @@ final class RewardVoucher
             'customer' => $customer,
             'card_number' => $card->card_number,
             'reward' => [
+                'id' => $reward['id'],
                 'stamps' => $reward['stamps'],
                 'label' => $reward['label'],
                 // The POS Promo loyalty menu Tukar puts in the order.
@@ -140,13 +144,11 @@ final class RewardVoucher
      * Same rules as the cashier's Tukar (LoyaltyCustomerSummary's ready
      * rewards and LoyaltyRedemptionService), for this one card.
      *
-     * @param  array{stamps: int, active: bool}  $reward
+     * @param  array{id: int, stamps: int, active: bool}  $reward
      */
     private static function status(LoyaltyCard $card, array $reward): string
     {
-        $redeemed = $card->redemptions->contains(
-            fn (LoyaltyRedemption $redemption) => (int) $redemption->reward?->stamps_required === $reward['stamps'],
-        );
+        $redeemed = $card->redemptions->contains('reward_id', $reward['id']);
 
         return match (true) {
             $redeemed => 'redeemed',

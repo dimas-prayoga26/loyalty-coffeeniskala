@@ -6,29 +6,32 @@ use App\Enums\LoyaltyCardStatus;
 use App\Exceptions\InvalidWhatsAppNumberException;
 use App\Exceptions\LoyaltyRuleException;
 use App\Models\LoyaltyCard;
+use App\Models\LoyaltyOutlet;
 use App\Models\LoyaltyStamp;
-use App\Models\Pos\PosOrder;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Gives a POS order its one stamp. The order is read from the POS database,
- * never taken from the request, so the POS only says which order.
+ * Gives a POS order its one stamp. The order comes from its outlet's POS
+ * (PosOrderData, sent with the outlet's own token): the loyalty app has no
+ * access to the outlets' databases.
  *
  * Safe to call more than once for the same order (the POS right after
- * saving, loyalty:sync-stamps later): loyalty_stamps.order_id is unique, a
- * repeat returns the stamp already given.
+ * saving, its retry later): an order is unique per outlet
+ * (loyalty_outlet_id, order_id), a repeat returns the stamp already given.
  *
- * A full card stays Completed until its rewards are redeemed or it expires.
- * Purchases made during that interval forfeit their stamp. A card's first stamp
- * sets its expires_at (LoyaltyCard::expiryAfterFirstStamp()). An Active
- * card past it becomes Expired instead of taking the stamp: its stamps
- * start again from 0, and this stamp is stamp 1 of a new card, with a new
- * validity.
+ * Stamps from every outlet go on the same card. A full card stays
+ * Completed until its rewards are redeemed or it expires. Purchases made
+ * during that interval forfeit their stamp. A card's first stamp starts
+ * its rules (LoyaltyCard::startRules(): slots, reward stamps, expires_at).
+ * An Active card past its expiry becomes Expired instead of taking the
+ * stamp: its stamps start again from 0, and this stamp is stamp 1 of a new
+ * card, with a new validity.
  *
  * A number earns at most max_stamps_per_day stamps on the order's day: the
- * next order that day is refused (daily_limit), whichever card it is on.
+ * next order that day is refused (daily_limit), whichever card or outlet
+ * it is on.
  */
 class LoyaltyStampService
 {
@@ -39,32 +42,35 @@ class LoyaltyStampService
     /**
      * @throws LoyaltyRuleException
      */
-    public function stampOrder(int $orderId, ?int $cashierId = null): LoyaltyStampResult
+    public function stampOrder(LoyaltyOutlet $outlet, PosOrderData $order): LoyaltyStampResult
     {
-        $order = PosOrder::query()->find($orderId) ?? throw LoyaltyRuleException::orderNotFound($orderId);
-
-        if ($existing = $this->existingStamp($orderId)) {
+        if ($existing = $this->existingStamp($outlet, $order->orderId)) {
             return new LoyaltyStampResult($existing, created: false);
         }
 
         $this->assertEligible($order);
 
         try {
-            return DB::transaction(function () use ($order, $cashierId) {
+            return DB::transaction(function () use ($outlet, $order) {
                 $registration = $this->registration->registerOrRetrieve(
-                    (string) $order->customer_phone,
-                    $this->customerNameOf($order),
+                    (string) $order->customerPhone,
+                    $order->customerNameOrNull(),
                 );
                 // Registration holds the same customer lock as redemption.
                 // Recheck after acquiring it in case another callback just won.
-                if ($existing = LoyaltyStamp::query()->where('order_id', $order->id)->lockForUpdate()->first()) {
+                $existing = LoyaltyStamp::query()
+                    ->where('loyalty_outlet_id', $outlet->id)
+                    ->where('order_id', $order->orderId)
+                    ->lockForUpdate()
+                    ->first();
+                if ($existing) {
                     return new LoyaltyStampResult($existing, created: false);
                 }
                 $card = $registration->card;
-                if ($card->status === LoyaltyCardStatus::Completed || $this->wasBlockedAtCheckout($card, $order)) {
+                if ($card->status === LoyaltyCardStatus::Completed || $this->wasBlockedAtCheckout($card, $outlet, $order)) {
                     throw LoyaltyRuleException::cardFull();
                 }
-                $stamp = $this->addStamp($card, $order, $cashierId);
+                $stamp = $this->addStamp($card, $outlet, $order);
 
                 return new LoyaltyStampResult($stamp, created: true, customerCreated: $registration->customerCreated);
             }, self::ATTEMPTS);
@@ -74,60 +80,54 @@ class LoyaltyStampService
     }
 
     /**
-     * Same checks as stampOrder, without writing: for loyalty:sync-stamps.
+     * An order placed while the card was waiting for its last reward: the
+     * card's last reward went out after it (last_blocked_at), unless this
+     * very order is the checkout that handed it over; or the card was full
+     * when it expired after the order.
      */
-    public function isEligible(PosOrder $order): bool
-    {
-        try {
-            $this->assertEligible($order);
-
-            return true;
-        } catch (LoyaltyRuleException) {
-            return false;
-        }
-    }
-
-    private function wasBlockedAtCheckout(LoyaltyCard $card, PosOrder $order): bool
+    private function wasBlockedAtCheckout(LoyaltyCard $card, LoyaltyOutlet $outlet, PosOrderData $order): bool
     {
         return LoyaltyCard::query()->where('loyalty_customer_id', $card->loyalty_customer_id)
-            ->where(function (Builder $query) use ($order) {
+            ->where(function (Builder $query) use ($outlet, $order) {
                 // The order that actually redeemed the last reward may itself
                 // qualify. An earlier partial redemption cannot be replayed.
                 $query->where(fn (Builder $redeemed) => $redeemed
-                    ->where('last_blocked_order_id', '>=', $order->id)
-                    ->whereRaw('COALESCE((SELECT r.order_id FROM loyalty_redemptions r
-                        WHERE r.loyalty_card_id = loyalty_cards.id ORDER BY r.id DESC LIMIT 1), 0) <> ?', [$order->id]))
+                    ->where('last_blocked_at', '>=', $order->orderDate)
+                    ->whereRaw('NOT EXISTS (SELECT 1 FROM loyalty_redemptions r
+                        WHERE r.id = (SELECT MAX(l.id) FROM loyalty_redemptions l WHERE l.loyalty_card_id = loyalty_cards.id)
+                        AND r.loyalty_outlet_id = ? AND r.order_id = ?)', [$outlet->id, $order->orderId]))
                     ->orWhere(fn (Builder $expired) => $expired
                         ->where('status', LoyaltyCardStatus::Expired)
-                        ->where('total_stamps', '>=', config('loyalty.stamps_per_card'))
-                        ->where('expires_at', '>=', $order->order_date ?? now()));
+                        ->whereRaw('total_stamps >= COALESCE(slots, ?)', [StampCardProgram::stampsPerCard()])
+                        ->where('expires_at', '>=', $order->orderDate));
             })->exists();
     }
 
-    private function addStamp(LoyaltyCard $card, PosOrder $order, ?int $cashierId): LoyaltyStamp
+    private function addStamp(LoyaltyCard $card, LoyaltyOutlet $outlet, PosOrderData $order): LoyaltyStamp
     {
         // Checked under the card lock: two orders of one number at once
         // can't both take the day's stamp.
-        $stampedAt = $order->order_date ?? now();
-        if (self::stampsOn($card->loyalty_customer_id, $stampedAt) >= self::maxStampsPerDay()) {
+        if (self::stampsOn($card->loyalty_customer_id, $order->orderDate) >= self::maxStampsPerDay()) {
             throw LoyaltyRuleException::dailyLimitReached();
         }
 
         $number = $card->total_stamps + 1;
 
         $stamp = $card->stamps()->create([
-            'order_id' => $order->id,
-            'order_code' => $order->order_code,
+            'loyalty_outlet_id' => $outlet->id,
+            'order_id' => $order->orderId,
+            'order_code' => $order->orderCode,
             'stamp_number' => $number,
-            'created_by' => $cashierId,
-            'stamped_at' => $stampedAt,
+            'created_by' => $order->cashierId,
+            'cashier_name' => $order->cashierName,
+            'stamped_at' => $order->orderDate,
         ]);
 
         $card->total_stamps = $number;
         if ($number === 1) {
-            $card->expires_at = LoyaltyCard::expiryAfterFirstStamp($stamp->created_at);
+            $card->startRules($stamp->created_at);
         }
-        if ($number >= config('loyalty.stamps_per_card')) {
+        if ($card->isFull()) {
             $card->status = LoyaltyCardStatus::Completed;
         }
         $card->save();
@@ -138,77 +138,36 @@ class LoyaltyStampService
     /**
      * @throws LoyaltyRuleException
      */
-    private function assertEligible(PosOrder $order): void
+    private function assertEligible(PosOrderData $order): void
     {
         // Program Promo: off, no stamps; switched back on, only orders since.
         $program = StampCardProgram::program();
         if (! $program->is_active) {
             throw LoyaltyRuleException::programInactive();
         }
-        if ($program->active_since && $order->order_date && $order->order_date->lt($program->active_since)) {
+        if ($program->active_since && $order->orderDate->lt($program->active_since)) {
             throw LoyaltyRuleException::beforeProgram();
         }
 
-        if (trim((string) $order->customer_phone) === '') {
+        if ($order->customerPhone === null) {
             throw LoyaltyRuleException::orderWithoutPhone();
         }
 
-        if (! in_array($order->order_type, config('loyalty.stamp_order_types'), true)) {
-            throw LoyaltyRuleException::orderTypeNotEligible((string) $order->order_type);
+        if (! in_array($order->orderType, config('loyalty.stamp_order_types'), true)) {
+            throw LoyaltyRuleException::orderTypeNotEligible($order->orderType);
         }
 
         // Bundling (Kategori Promo packages) earns no stamp: only the rest of
         // the order counts toward the minimum.
-        [$total, $hasBundle] = $this->stampTotalOf($order);
+        [$total, $hasBundle] = $order->stampTotal();
         if ($hasBundle && $total <= 0) {
             throw LoyaltyRuleException::bundleOnly();
         }
 
-        $minimum = (int) config('loyalty.stamp_min_order_total');
+        $minimum = $program->min_order_total;
         if ($total < $minimum) {
             throw LoyaltyRuleException::belowMinimum($minimum, $hasBundle);
         }
-    }
-
-    /**
-     * What the customer pays for the part of $order that can earn a stamp:
-     * total_with_tax less the share of its bundling lines (menus of a
-     * category marked is_bundle in the POS), by line value, so tax and
-     * charges follow each line. A line whose menu was deleted counts as a
-     * normal menu.
-     *
-     * @return array{0: float, 1: bool} [total, has bundling]
-     */
-    private function stampTotalOf(PosOrder $order): array
-    {
-        $lines = $order->getConnection()->table('order_items as oi')
-            ->leftJoin('menu_items as mi', 'mi.id', '=', 'oi.menu_item_id')
-            ->leftJoin('categories as c', 'c.id', '=', 'mi.category_id')
-            ->where('oi.order_id', $order->id)
-            ->selectRaw('COALESCE(SUM(oi.price), 0) AS all_lines')
-            ->selectRaw('COALESCE(SUM(CASE WHEN c.is_bundle = 1 THEN oi.price ELSE 0 END), 0) AS bundle_lines')
-            ->selectRaw('COALESCE(SUM(CASE WHEN c.is_bundle = 1 THEN 1 ELSE 0 END), 0) AS bundle_count')
-            ->first();
-
-        $total = (float) $order->total_with_tax;
-        if ((int) $lines->bundle_count === 0) {
-            return [$total, false];
-        }
-
-        $all = (float) $lines->all_lines;
-        $others = $all - (float) $lines->bundle_lines;
-
-        return [$all > 0 ? round($total * $others / $all, 2) : 0.0, true];
-    }
-
-    /**
-     * The POS names walk-in customers Guest-1, Guest-2, ...: not a name.
-     */
-    private function customerNameOf(PosOrder $order): ?string
-    {
-        $name = trim((string) $order->customer_name);
-
-        return $name === '' || preg_match('/^guest(-\d+)?$/i', $name) ? null : $name;
     }
 
     /**
@@ -227,13 +186,14 @@ class LoyaltyStampService
      */
     public static function maxStampsPerDay(): int
     {
-        $max = (int) config('loyalty.max_stamps_per_day');
-
-        return $max > 0 ? $max : PHP_INT_MAX;
+        return StampCardProgram::maxStampsPerDay();
     }
 
-    private function existingStamp(int $orderId): ?LoyaltyStamp
+    private function existingStamp(LoyaltyOutlet $outlet, int $orderId): ?LoyaltyStamp
     {
-        return LoyaltyStamp::query()->with('card')->where('order_id', $orderId)->first();
+        return LoyaltyStamp::query()->with('card')
+            ->where('loyalty_outlet_id', $outlet->id)
+            ->where('order_id', $orderId)
+            ->first();
     }
 }

@@ -5,6 +5,7 @@ namespace App\Services\Loyalty;
 use App\Enums\LoyaltyCardStatus;
 use App\Models\LoyaltyCard;
 use App\Models\LoyaltyCustomer;
+use App\Models\LoyaltyOutlet;
 use App\Models\LoyaltyRedemption;
 use App\Models\LoyaltyStamp;
 use Illuminate\Support\Carbon;
@@ -15,21 +16,14 @@ use Illuminate\Support\Collection;
  * and for the customer's own page (cardsForDisplay).
  *
  * Open cards: the Active one, plus Completed (full) cards that still have
- * a reward to hand over.
+ * a reward to hand over. Each card has its rewards on the stamps it
+ * started with (StampCardProgram::rewardsOf). Rewards are told apart by id;
+ * stamps is where the reward is on the card. The POS's $outlet gets its own
+ * reward menus (promo_menu_item_id).
  */
 final class LoyaltyCustomerSummary
 {
     private const OPEN = [LoyaltyCardStatus::Active, LoyaltyCardStatus::Completed];
-
-    /**
-     * An active reward of the stamp card (Pengaturan → Program Promo).
-     *
-     * @return array{id: int, stamps: int, label: string, short: string, active: bool}|null
-     */
-    public static function reward(int $stamps): ?array
-    {
-        return StampCardProgram::reward($stamps);
-    }
 
     public static function findByPhone(string $normalizedPhone): ?LoyaltyCustomer
     {
@@ -56,11 +50,11 @@ final class LoyaltyCustomerSummary
     /**
      * @return array<string, mixed>
      */
-    public static function toArray(LoyaltyCustomer $customer): array
+    public static function toArray(LoyaltyCustomer $customer, ?LoyaltyOutlet $outlet = null): array
     {
         $customer = self::load($customer);
         $current = self::currentCard($customer);
-        $rewards = StampCardProgram::rewards();
+        $rewards = StampCardProgram::rewards($outlet, all: true);
 
         return [
             // Off (Program Promo): the POS shows no stamp card at all.
@@ -75,7 +69,7 @@ final class LoyaltyCustomerSummary
             'card' => $current ? [
                 'number' => $current->card_number,
                 'stamps' => $current->total_stamps,
-                'slots' => (int) config('loyalty.stamps_per_card'),
+                'slots' => StampCardProgram::slotsOf($current),
                 'status' => $current->status->value,
             ] : null,
             'ready_rewards' => self::readyRewards($customer, $rewards),
@@ -91,7 +85,7 @@ final class LoyaltyCustomerSummary
      * ready. The customer comes with stamps_count, stamps_max_stamped_at and
      * redemptions_count (PosProgramController::members()).
      *
-     * @param  Collection<int, array{stamps: int, label: string}>  $rewards
+     * @param  Collection<int, array{id: int, stamps: int, label: string, active: bool}>  $rewards  StampCardProgram::rewards(all: true)
      * @return array<string, mixed>
      */
     public static function memberRow(LoyaltyCustomer $customer, Collection $rewards): array
@@ -117,7 +111,7 @@ final class LoyaltyCustomerSummary
             'card' => $current ? [
                 'number' => $current->card_number,
                 'stamps' => $current->total_stamps,
-                'slots' => (int) config('loyalty.stamps_per_card'),
+                'slots' => StampCardProgram::slotsOf($current),
                 'status' => $current->status->value,
                 // Set by the card's first stamp; null before it.
                 'expires_at' => $current->expires_at?->toIso8601String(),
@@ -176,6 +170,7 @@ final class LoyaltyCustomerSummary
         $rewards = StampCardProgram::rewards(all: true);
 
         return $cards->values()->map(function (LoyaltyCard $card) use ($customer, $rewards): array {
+            $onCard = StampCardProgram::rewardsOf($card, $rewards);
             $redeemed = self::redeemedOn($card);
 
             return [
@@ -184,12 +179,12 @@ final class LoyaltyCustomerSummary
                 'cardNumber' => $card->card_number,
                 'phone' => $customer->phone_number,
                 'stamps' => $card->stamps->pluck('stamped_at')->all(),
-                'slots' => (int) config('loyalty.stamps_per_card'),
+                'slots' => StampCardProgram::slotsOf($card),
                 'status' => $card->status,
-                'redeemedRewards' => $redeemed->all(),
-                'rewards' => $rewards->filter(fn (array $reward) => $redeemed->contains($reward['stamps'])
+                'redeemedRewards' => $onCard->whereIn('id', $redeemed)->pluck('stamps')->values()->all(),
+                'rewards' => $onCard->filter(fn (array $reward) => $redeemed->contains($reward['id'])
                     || ($card->status !== LoyaltyCardStatus::Redeemed && $reward['active']))->values()->all(),
-                'redeemedAt' => self::redeemedAtOn($card)->all(),
+                'redeemedAt' => self::redeemedAtOn($card, $onCard)->all(),
                 'expiresAt' => $card->expires_at,
             ];
         });
@@ -208,10 +203,11 @@ final class LoyaltyCustomerSummary
 
     /**
      * Active rewards the cashier can hand over now, counted over all open
-     * cards. None while the program is off.
+     * cards, in the order of their stamp on the oldest card that has them.
+     * None while the program is off.
      *
-     * @param  Collection<int, array{stamps: int, label: string}>  $rewards
-     * @return list<array{stamps: int, label: string, count: int}>
+     * @param  Collection<int, array{id: int, stamps: int, label: string, active: bool, promo_menu_item_id: int|null}>  $rewards  StampCardProgram::rewards(all: true)
+     * @return list<array{id: int, stamps: int, label: string, count: int, promo_menu_item_id: int|null}>
      */
     private static function readyRewards(LoyaltyCustomer $customer, Collection $rewards): array
     {
@@ -219,37 +215,35 @@ final class LoyaltyCustomerSummary
             return [];
         }
 
-        $counts = [];
+        $ready = [];
 
         foreach ($customer->cards as $card) {
             if (! in_array($card->status, self::OPEN, true)) {
                 continue;
             }
             $redeemed = self::redeemedOn($card);
-            foreach ($rewards as $reward) {
-                if ($card->total_stamps >= $reward['stamps'] && ! $redeemed->contains($reward['stamps'])) {
-                    $counts[$reward['stamps']] = ($counts[$reward['stamps']] ?? 0) + 1;
+            foreach (StampCardProgram::rewardsOf($card, $rewards) as $reward) {
+                if (! $reward['active'] || $card->total_stamps < $reward['stamps'] || $redeemed->contains($reward['id'])) {
+                    continue;
                 }
+                $ready[$reward['id']] ??= [
+                    'id' => $reward['id'],
+                    'stamps' => $reward['stamps'],
+                    'label' => $reward['label'],
+                    'count' => 0,
+                    // The POS Promo loyalty menu Tukar puts in the order.
+                    'promo_menu_item_id' => $reward['promo_menu_item_id'],
+                ];
+                $ready[$reward['id']]['count']++;
             }
         }
 
-        ksort($counts);
-
-        return collect($counts)
-            ->map(fn (int $count, int $stamps) => [
-                'stamps' => $stamps,
-                'label' => $rewards->firstWhere('stamps', $stamps)['label'],
-                'count' => $count,
-                // The POS Promo loyalty menu Tukar puts in the order.
-                'promo_menu_item_id' => $rewards->firstWhere('stamps', $stamps)['promo_menu_item_id'],
-            ])
-            ->values()
-            ->all();
+        return collect($ready)->sortBy([['stamps', 'asc'], ['id', 'asc']])->values()->all();
     }
 
     /**
-     * @param  Collection<int, array{stamps: int, label: string}>  $rewards
-     * @return array{stamps: int, label: string, remaining: int}|null
+     * @param  Collection<int, array{id: int, stamps: int, label: string, active: bool}>  $rewards
+     * @return array{id: int, stamps: int, label: string, remaining: int}|null
      */
     private static function nextReward(?LoyaltyCard $card, Collection $rewards): ?array
     {
@@ -257,9 +251,11 @@ final class LoyaltyCustomerSummary
             return null;
         }
 
-        $reward = $rewards->first(fn (array $reward) => $reward['stamps'] > $card->total_stamps);
+        $reward = StampCardProgram::rewardsOf($card, $rewards)
+            ->first(fn (array $reward) => $reward['active'] && $reward['stamps'] > $card->total_stamps);
 
         return $reward ? [
+            'id' => $reward['id'],
             'stamps' => $reward['stamps'],
             'label' => $reward['label'],
             'remaining' => $reward['stamps'] - $card->total_stamps,
@@ -267,28 +263,30 @@ final class LoyaltyCustomerSummary
     }
 
     /**
+     * The ids of the rewards handed over on $card.
+     *
      * @return Collection<int, int>
      */
     private static function redeemedOn(LoyaltyCard $card): Collection
     {
-        return $card->redemptions
-            ->map(fn (LoyaltyRedemption $redemption) => $redemption->reward?->stamps_required)
-            ->filter()
-            ->values();
+        return $card->redemptions->pluck('reward_id')->map(fn ($id) => (int) $id)->values();
     }
 
     /**
-     * When each reward on the card was handed over, by its stamp number.
+     * When each reward on the card was handed over, by its stamp on the card.
      *
+     * @param  Collection<int, array{id: int, stamps: int}>  $onCard  StampCardProgram::rewardsOf($card)
      * @return Collection<int, Carbon>
      */
-    private static function redeemedAtOn(LoyaltyCard $card): Collection
+    private static function redeemedAtOn(LoyaltyCard $card, Collection $onCard): Collection
     {
+        $stampOf = $onCard->pluck('stamps', 'id');
+
         return $card->redemptions
-            ->filter(fn (LoyaltyRedemption $redemption) => $redemption->reward?->stamps_required && $redemption->redeemed_at)
+            ->filter(fn (LoyaltyRedemption $redemption) => isset($stampOf[$redemption->reward_id]) && $redemption->redeemed_at)
             ->sortBy('redeemed_at')
             ->mapWithKeys(fn (LoyaltyRedemption $redemption) => [
-                (int) $redemption->reward->stamps_required => $redemption->redeemed_at,
+                (int) $stampOf[$redemption->reward_id] => $redemption->redeemed_at,
             ]);
     }
 }

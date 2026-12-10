@@ -29,13 +29,16 @@ class AppServiceProvider extends ServiceProvider
     }
 
     /**
-     * The app shares its database with the live POS.
+     * The app has a database of its own now, but it shared the POS's until
+     * the loyalty_* tables were moved out (README: Pindah database), and an
+     * install not moved yet still does.
      *
      * migrate:rollback/reset/refresh only run the down() of loyalty
      * migrations, so they only drop loyalty_* tables: allowed outside
      * production. migrate:fresh and db:wipe drop EVERY table in the
-     * database, POS tables included, so they are never allowed. The fresh
-     * command is also what RefreshDatabase / DatabaseMigrations run in tests.
+     * database, so they stay blocked in case it is still the POS's. The
+     * fresh command is also what RefreshDatabase / DatabaseMigrations run in
+     * tests.
      */
     private function protectPosDatabase(): void
     {

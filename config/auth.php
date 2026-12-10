@@ -1,6 +1,6 @@
 <?php
 
-use App\Models\Pos\PosUser;
+use App\Models\LoyaltyAdmin;
 
 return [
 
@@ -64,9 +64,8 @@ return [
     'providers' => [
         'users' => [
             'driver' => 'eloquent',
-            // The POS's users table (cashiers/admins), read-only from here.
-            // Login for the loyalty app is not built yet.
-            'model' => env('AUTH_MODEL', PosUser::class),
+            // The loyalty dashboard's admins (/admin, php artisan loyalty:admin).
+            'model' => env('AUTH_MODEL', LoyaltyAdmin::class),
         ],
 
         // 'users' => [

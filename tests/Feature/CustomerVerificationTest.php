@@ -12,6 +12,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Testing\TestResponse;
+use Tests\Concerns\CreatesLoyaltyOutlets;
 use Tests\TestCase;
 
 /**
@@ -23,6 +24,7 @@ use Tests\TestCase;
  */
 class CustomerVerificationTest extends TestCase
 {
+    use CreatesLoyaltyOutlets;
     use DatabaseTransactions;
 
     private bool $turnstilePasses = true;
@@ -630,6 +632,7 @@ class CustomerVerificationTest extends TestCase
             'loyalty_customer_id' => $customer->id,
             'loyalty_card_id' => $customer->cards()->sole()->id,
             'reward_id' => LoyaltyReward::where('stamps_required', $stamps)->sole()->id,
+            'loyalty_outlet_id' => $this->outlet()->id,
             'redeemed_at' => $at,
         ]);
     }
@@ -642,7 +645,11 @@ class CustomerVerificationTest extends TestCase
         $result = app(LoyaltyRegistrationService::class)->registerOrRetrieve($phone, $name);
 
         for ($i = 1; $i <= $stamps; $i++) {
-            $result->card->stamps()->create(['stamp_number' => $i, 'stamped_at' => now()->subDays($stamps - $i)]);
+            $result->card->stamps()->create([
+                'loyalty_outlet_id' => $this->outlet()->id,
+                'stamp_number' => $i,
+                'stamped_at' => now()->subDays($stamps - $i),
+            ]);
         }
         $result->card->update(['total_stamps' => $stamps]);
 

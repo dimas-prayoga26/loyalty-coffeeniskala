@@ -4,7 +4,8 @@ use App\Http\Controllers\Api\PosLoyaltyController;
 use App\Http\Controllers\Api\PosProgramController;
 use Illuminate\Support\Facades\Route;
 
-// Server to server, from pos-backend only (Bearer LOYALTY_POS_API_TOKEN).
+// Server to server, from the outlets' pos-backend only, each with its own
+// outlet token (Bearer, loyalty_outlets: php artisan loyalty:outlet).
 // Behind Cloudflare, /api/pos/* needs a WAF skip rule: a server can't pass
 // a bot challenge.
 Route::prefix('pos')
@@ -18,7 +19,8 @@ Route::prefix('pos')
         Route::post('/redemptions', 'redeem');
     });
 
-// Pengaturan → Program Promo (pos-backend lets admins only).
+// Program Promo (pos-backend lets admins only). Rules and rewards change
+// from the HQ outlet only; a reward's menu is every outlet's own.
 Route::prefix('pos')
     ->middleware(['pos.api', 'throttle:300,1'])
     ->controller(PosProgramController::class)
@@ -27,6 +29,7 @@ Route::prefix('pos')
         Route::put('/program', 'update');
         Route::post('/rewards', 'storeReward');
         Route::put('/rewards/{reward}', 'updateReward')->whereNumber('reward');
+        Route::delete('/rewards/{reward}', 'destroyReward')->whereNumber('reward');
         // The histories: stamps given (POST /stamps gives one) and rewards
         // handed over (POST /redemptions hands one over).
         Route::get('/stamps', 'stamps');
