@@ -54,6 +54,23 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | First Dashboard Admin
+    |--------------------------------------------------------------------------
+    |
+    | Made by php artisan db:seed (LoyaltyAdminSeeder) when no admin has this
+    | email yet. Without a password: "password" locally, elsewhere a random
+    | one, printed once. More admins: php artisan loyalty:admin.
+    |
+    */
+
+    'admin' => [
+        'name' => env('LOYALTY_ADMIN_NAME', 'Admin'),
+        'email' => env('LOYALTY_ADMIN_EMAIL', 'admin@gmail.com'),
+        'password' => env('LOYALTY_ADMIN_PASSWORD', ''),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Stamp Rules (minimum and daily limit: starting values)
     |--------------------------------------------------------------------------
     |

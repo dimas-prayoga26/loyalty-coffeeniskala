@@ -7,15 +7,14 @@ use Illuminate\Database\Seeder;
 class DatabaseSeeder extends Seeder
 {
     /**
-     * Seed the application's database.
+     * Seed the application's database: php artisan db:seed.
      *
-     * Intentionally empty. The database is the POS's own (pos_live_raw):
-     * seeders must never write to POS tables such as users or orders. The
-     * one exception is LoyaltyDemoOrderSeeder, a local-only demo that is
-     * run by hand with --class.
+     * Only what a fresh install needs: the dashboard's first admin. The
+     * demo card seeders (LoyaltyCardHistorySeeder, ExpiredLoyaltyCardSeeder)
+     * are run by hand with --class.
      */
     public function run(): void
     {
-        //
+        $this->call(LoyaltyAdminSeeder::class);
     }
 }

@@ -18,6 +18,7 @@ cp .env.example .env      # DB_DATABASE=niskala_loyalty
 php artisan key:generate
 mysql -uroot -e "CREATE DATABASE niskala_loyalty; CREATE DATABASE niskala_loyalty_testing"
 php artisan migrate
+php artisan db:seed       # admin dashboard pertama (LOYALTY_ADMIN_EMAIL/PASSWORD; lokal tanpa password: "password")
 DB_DATABASE=niskala_loyalty_testing php artisan migrate   # database test
 php artisan loyalty:outlet PUSAT --name="Outlet Pusat"   # outlet pertama = pusat; token tampil sekali
 php artisan test
